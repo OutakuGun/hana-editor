@@ -1,0 +1,1822 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="claude:search" content="Hana Editor 网页版：在浏览器中打开和编辑 txt 等文本文件，自动识别 UTF-8 / Shift_JIS / EUC-JP / GB18030 / Big5 编码，支持多标签、查找替换（正则）、行号、全角空格标记，以及左右并排的文件对比（行内差异高亮）。">
+<title>Hana Editor</title>
+<style>
+:root, [data-theme="dark"] {
+  --chrome:#141414; --panel:#252525; --menu:#202020; --ed:#1e1e1e; --fg:#e6e4e1;
+  --gut:#5a5a5a; --gut-cur:#ff5c66; --curline:#262626; --sel:#5e1f26; --found:#6b4d10; --found-cur:#b07a14;
+  --zen:#3a3a3a; --caret:#ff5c66; --text:#d4d4d4; --dim:#8c8c8c; --hover:#2a2a2a; --press:#363636;
+  --border:#2c2c2c; --accent:#e11a27; --accent-hi:#ff5c66; --status:#141414; --entry:#1a1a1a; --entry-b:#3c3c3c;
+  --thumb:#3a3a3a; --thumb-h:#555555; --toggle:#4a1a1f; --tip:#2d2d2d; --tip-fg:#e6e6e6;
+  --chg:#38301f; --chgc:#7d5d12; --del:#4b1e23; --ins:#2e3a1c; --fill:#242424;
+  --m-rep:#EDAB36; --m-del:#ff5c66; --m-ins:#AAA532; --shadow:0 10px 32px rgba(0,0,0,.55);
+  color-scheme: dark;
+}
+[data-theme="light"] {
+  --chrome:#f3f3f3; --panel:#ffffff; --menu:#ffffff; --ed:#ffffff; --fg:#1b1b1b;
+  --gut:#a6a6a6; --gut-cur:#e11a27; --curline:#f9f4ec; --sel:#f6c1c4; --found:#f8d98f; --found-cur:#f2b33d;
+  --zen:#e4e4e4; --caret:#e11a27; --text:#333333; --dim:#808080; --hover:#e4e4e4; --press:#d6d6d6;
+  --border:#e0e0e0; --accent:#e11a27; --accent-hi:#e11a27; --status:#f3f3f3; --entry:#ffffff; --entry-b:#cccccc;
+  --thumb:#cdcdcd; --thumb-h:#a8a8a8; --toggle:#f9d1d3; --tip:#333333; --tip-fg:#ffffff;
+  --chg:#fbeed7; --chgc:#f2c46b; --del:#f9d1d3; --ins:#e3edc6; --fill:#efefef;
+  --m-rep:#EDAB36; --m-del:#e11a27; --m-ins:#AAA532; --shadow:0 10px 32px rgba(0,0,0,.16);
+  color-scheme: light;
+}
+:root {
+  --ui: "Microsoft YaHei UI", "Yu Gothic UI", "Segoe UI", system-ui, sans-serif;
+  --mono: "BIZ UDGothic", "BIZ UDゴシック", "Cascadia Mono", Consolas, "MS Gothic", "Noto Sans Mono CJK SC", monospace;
+  --fs: 14px; --lh: 22px; --tab: 4; --pt: 6px; --pl: 12px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--chrome); color: var(--text); font: 13px/1.4 var(--ui); overflow: hidden; }
+button { font: inherit; color: inherit; }
+svg.i { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; display: block; }
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--thumb); border: 3px solid transparent; background-clip: content-box; border-radius: 8px; }
+::-webkit-scrollbar-thumb:hover { background: var(--thumb-h); border: 3px solid transparent; background-clip: content-box; }
+* { scrollbar-color: var(--thumb) transparent; }
+
+#app { display: flex; flex-direction: column; height: 100%; }
+.grad { height: 2px; flex: none; background: linear-gradient(90deg, #e11a27, #F2501A 55%, #EDAB36); }
+header { display: flex; align-items: center; height: 44px; flex: none; padding: 0 8px 0 12px; gap: 2px; background: var(--chrome); }
+.brand { display: flex; align-items: center; gap: 8px; margin-right: 10px; font-weight: 700; color: var(--fg); font-size: 14px; user-select: none; }
+.menus { display: flex; gap: 1px; overflow-x: auto; min-width: 0; flex-shrink: 1; scrollbar-width: none; }
+.menus::-webkit-scrollbar { display: none; }
+.mb { border: 0; background: none; padding: 5px 10px; border-radius: 6px; cursor: pointer; color: var(--text); white-space: nowrap; }
+.mb:hover, .mb.open { background: var(--hover); color: var(--fg); }
+.spacer { flex: 1; }
+.tools { display: flex; align-items: center; gap: 1px; }
+.ib { border: 0; background: none; width: 32px; height: 30px; display: grid; place-items: center; border-radius: 6px; cursor: pointer; color: var(--text); flex: none; }
+.ib:hover { background: var(--hover); color: var(--fg); }
+.ib:active { background: var(--press); }
+.ib.on { background: var(--toggle); color: var(--accent-hi); }
+.vsep { width: 1px; height: 18px; background: var(--border); margin: 0 6px; flex: none; }
+
+#tabs { display: flex; align-items: stretch; height: 36px; flex: none; background: var(--chrome); border-bottom: 1px solid var(--border); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+#tabs::-webkit-scrollbar { display: none; }
+.tab { position: relative; display: flex; align-items: center; gap: 8px; padding: 0 10px 0 14px; min-width: 110px; max-width: 220px; cursor: pointer; color: var(--dim); border-right: 1px solid var(--border); user-select: none; flex: none; }
+.tab:hover { background: var(--hover); }
+.tab.active { background: var(--ed); color: var(--fg); }
+.tab.active::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--accent); }
+.tab .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab .x { width: 20px; height: 20px; border-radius: 4px; display: grid; place-items: center; color: var(--dim); font-size: 14px; line-height: 1; }
+.tab .x:hover { background: var(--press); color: var(--fg); }
+.tab .x .dot { display: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent-hi); }
+.tab.mod .x .dot { display: block; }
+.tab.mod .x .cross { display: none; }
+.tab.mod:hover .x .dot { display: none; }
+.tab.mod:hover .x .cross { display: block; }
+.tab:not(:hover):not(.active):not(.mod) .x .cross { visibility: hidden; }
+.tab-add { border: 0; background: none; width: 36px; color: var(--dim); cursor: pointer; flex: none; display: grid; place-items: center; }
+.tab-add:hover { color: var(--fg); background: var(--hover); }
+
+main { position: relative; flex: 1; min-height: 0; background: var(--ed); }
+#editor { display: flex; height: 100%; }
+#gutter { position: relative; flex: none; width: 56px; overflow: hidden; background: var(--ed); font: var(--fs)/var(--lh) var(--mono); color: var(--gut); user-select: none; cursor: default; }
+#gutter .n { position: absolute; left: 0; right: 0; height: var(--lh); padding-right: 14px; text-align: right; }
+#gutter .n.cur { color: var(--gut-cur); background: var(--curline); }
+#gutter .n.cur::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent); }
+#area { position: relative; flex: 1; min-width: 0; overflow: hidden; }
+#curline { position: absolute; left: 0; right: 0; height: var(--lh); background: var(--curline); display: none; pointer-events: none; }
+#bd { position: absolute; left: 0; top: 0; margin: 0; padding: 0; pointer-events: none; color: transparent;
+  font: var(--fs)/var(--lh) var(--mono); white-space: pre; tab-size: var(--tab); -moz-tab-size: var(--tab); }
+#bd i { font-style: normal; border-radius: 2px; }
+#bd .f1, #bd .f5 { background: var(--found); }
+#bd .f2, #bd .f3, #bd .f6, #bd .f7 { background: var(--found-cur); box-shadow: 0 0 0 1px var(--accent-hi); }
+#bd .f4 { background: var(--zen); }
+textarea.ed { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; border: 0; outline: 0; resize: none;
+  padding: var(--pt) var(--pl); background: transparent; color: var(--fg); caret-color: var(--caret);
+  font: var(--fs)/var(--lh) var(--mono); white-space: pre; overflow: auto; tab-size: var(--tab); -moz-tab-size: var(--tab);
+  font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+#bd { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+textarea.ed::selection { background: var(--sel); color: var(--fg); }
+
+#welcome { position: absolute; inset: 0; display: none; place-items: center; pointer-events: none; }
+#welcome.show { display: grid; }
+.wcard { text-align: center; color: var(--dim); max-width: 420px; padding: 20px; }
+.wcard h1 { margin: 14px 0 6px; font-size: 26px; color: var(--fg); letter-spacing: .5px; }
+.wcard h1 span { background: linear-gradient(90deg, #e11a27, #F2501A, #EDAB36); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.wcard p { margin: 0 0 18px; }
+.wbtns { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; pointer-events: auto; }
+.btn { border: 1px solid var(--entry-b); background: var(--panel); color: var(--fg); padding: 7px 14px; border-radius: 7px; cursor: pointer; display: inline-flex; gap: 8px; align-items: center; }
+.btn:hover { background: var(--hover); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover { filter: brightness(1.1); }
+.btn svg.i { width: 16px; height: 16px; }
+.wkeys { margin-top: 18px; font-size: 12px; }
+kbd { font: 11px var(--ui); background: var(--hover); color: var(--fg); padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border); }
+
+.float { position: absolute; z-index: 20; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); }
+#findbar { top: 8px; right: 22px; display: none; padding: 6px; grid-template-columns: auto 1fr auto; gap: 4px 4px; align-items: center; width: min(560px, calc(100% - 30px)); }
+#findbar.show { display: grid; }
+#findbar .row { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.inp { flex: 1; min-width: 60px; height: 28px; border: 1px solid var(--entry-b); background: var(--entry); color: var(--fg); border-radius: 5px; padding: 0 8px; font: 13px var(--ui); outline: 0; }
+.inp:focus { border-color: var(--accent); }
+.tg { border: 0; background: none; height: 26px; min-width: 26px; padding: 0 6px; border-radius: 5px; cursor: pointer; color: var(--dim); font: 12px var(--mono); }
+.tg:hover { background: var(--hover); color: var(--fg); }
+.tg.on { background: var(--toggle); color: var(--accent-hi); }
+.cnt { min-width: 72px; padding: 0 6px; color: var(--dim); font-size: 12px; white-space: nowrap; }
+.cnt.bad { color: var(--accent-hi); }
+#findbar .ib { width: 28px; height: 28px; }
+#findbar .ib svg.i { width: 16px; height: 16px; }
+.tb { border: 0; background: var(--hover); color: var(--fg); height: 26px; padding: 0 10px; border-radius: 5px; cursor: pointer; font-size: 12px; white-space: nowrap; }
+.tb:hover { background: var(--press); }
+#findbar:not(.repl) #replRow, #findbar:not(.repl) #replRow2 { display: none; }
+#gotobar { top: 8px; left: 50%; transform: translateX(-50%); display: none; align-items: center; gap: 8px; padding: 8px 10px; }
+#gotobar.show { display: flex; }
+#gotobar .inp { width: 120px; flex: none; }
+#gotobar .hint { color: var(--dim); font-size: 12px; white-space: nowrap; }
+
+footer { display: flex; align-items: stretch; height: 26px; flex: none; background: var(--status); border-top: 1px solid var(--border); font-size: 12px; color: var(--dim); user-select: none; }
+.chip-red { background: var(--accent); color: #fff; padding: 0 12px; display: flex; align-items: center; font-weight: 600; }
+#msg { flex: 1; padding: 0 10px; display: flex; align-items: center; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+.st { border: 0; background: none; color: var(--dim); padding: 0 10px; font-size: 12px; white-space: nowrap; cursor: default; }
+button.st.click { cursor: pointer; }
+button.st.click:hover { background: var(--hover); color: var(--fg); }
+
+#diff { position: absolute; inset: 0; z-index: 30; display: none; flex-direction: column; background: var(--ed); }
+#diff.show { display: flex; }
+.dbar { display: flex; align-items: center; gap: 2px; height: 42px; padding: 0 8px; background: var(--chrome); flex: none; overflow-x: auto; scrollbar-width: none; }
+.dbar::-webkit-scrollbar { display: none; }
+.dbar .ttl { font-weight: 700; color: var(--fg); padding: 0 10px 0 4px; white-space: nowrap; }
+.dbar .tg { font-family: var(--ui); padding: 0 10px; height: 28px; white-space: nowrap; }
+#dsum { color: var(--dim); padding: 0 10px; white-space: nowrap; }
+.dheads { display: flex; flex: none; background: var(--chrome); border-bottom: 1px solid var(--border); }
+.dhead { flex: 1; display: flex; align-items: center; gap: 6px; padding: 6px 10px; min-width: 0; }
+.dhead + .dhead { border-left: 2px solid var(--border); }
+.side-chip { background: var(--accent); color: #fff; font-weight: 700; padding: 2px 8px; border-radius: 4px; flex: none; }
+.dhead select { flex: 1; min-width: 0; height: 28px; background: var(--entry); color: var(--fg); border: 1px solid var(--entry-b); border-radius: 5px; padding: 0 6px; font: 13px var(--ui); outline: 0; }
+.dhead select:focus { border-color: var(--accent); }
+.dinfo { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+.dbody { flex: 1; display: flex; min-height: 0; }
+.dpane { flex: 1; min-width: 0; overflow: auto; position: relative; font: var(--fs)/var(--lh) var(--mono); color: var(--fg); }
+.dpane + .dpane { border-left: 2px solid var(--border); }
+.dsp { position: relative; }
+.dr { position: absolute; left: 0; height: var(--lh); white-space: pre; display: flex; tab-size: var(--tab); -moz-tab-size: var(--tab); cursor: default; }
+.dn { position: sticky; left: 0; z-index: 1; flex: none; width: var(--dgw); padding-right: 10px; text-align: right; color: var(--gut); background: var(--ed); user-select: none; }
+.dn::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; }
+.dr.k1 .dn::before { background: var(--m-rep); }
+.dr.k2 .dn::before { background: var(--m-del); }
+.dr.k3 .dn::before { background: var(--m-ins); }
+.dr.cur .dn { background: var(--accent); color: #fff; }
+.dt { padding: 0 8px; flex: 1; }
+.dr.k1 .dt { background: var(--chg); }
+.dr.k2 .dt { background: var(--del); }
+.dr.k3 .dt { background: var(--ins); }
+.dr.k4 .dt { background: repeating-linear-gradient(-45deg, var(--fill) 0 5px, transparent 5px 10px); }
+.dt mark { background: var(--chgc); color: inherit; border-radius: 2px; }
+#dmap { width: 14px; flex: none; background: var(--chrome); cursor: pointer; border-left: 1px solid var(--border); }
+.dlegend { display: flex; align-items: center; gap: 4px 14px; padding: 5px 12px; background: var(--status); border-top: 1px solid var(--border); font-size: 12px; color: var(--dim); flex: none; flex-wrap: wrap; }
+.sw { display: inline-block; width: 12px; height: 12px; border: 1px solid var(--border); vertical-align: -2px; margin-right: 5px; border-radius: 2px; }
+.dlegend .r { margin-left: auto; }
+.dempty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); text-align: center; pointer-events: none; padding: 20px; }
+
+.menu { position: fixed; z-index: 100; min-width: 220px; max-height: calc(100vh - 20px); overflow: auto; background: var(--menu); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); padding: 5px; }
+.mi { display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 8px; border-radius: 5px; cursor: pointer; color: var(--text); white-space: nowrap; }
+.mi:hover { background: var(--accent); color: #fff; }
+.mi:hover .acc { color: rgba(255,255,255,.8); }
+.mi.dis { opacity: .45; pointer-events: none; }
+.mi .ck { width: 14px; color: var(--accent-hi); text-align: center; }
+.mi:hover .ck { color: #fff; }
+.mi .lb { flex: 1; overflow: hidden; text-overflow: ellipsis; max-width: 380px; }
+.mi .acc { color: var(--dim); font-size: 12px; margin-left: 18px; }
+.msep { height: 1px; background: var(--border); margin: 5px 6px; }
+.mhd { padding: 6px 10px 3px 32px; font-size: 11px; color: var(--dim); }
+
+#tip { position: fixed; z-index: 200; background: var(--tip); color: var(--tip-fg); padding: 4px 8px; border-radius: 5px; font-size: 12px; pointer-events: none; display: none; white-space: nowrap; box-shadow: 0 4px 14px rgba(0,0,0,.3); }
+#veil { position: fixed; inset: 0; z-index: 150; background: rgba(0,0,0,.45); display: none; place-items: center; padding: 16px; }
+#veil.show { display: grid; }
+.dlg { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow); width: min(460px, 100%); max-height: calc(100vh - 32px); overflow: auto; }
+.dlg h3 { margin: 0; padding: 14px 18px 0; font-size: 15px; color: var(--fg); }
+.dlg .bd { padding: 10px 18px 4px; white-space: pre-wrap; word-break: break-word; }
+.dlg .bd .inp { width: 100%; margin-top: 8px; }
+.dlg .ft { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 18px 16px; }
+.keys { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; align-items: center; white-space: normal; }
+.keys h4 { grid-column: 1 / -1; margin: 10px 0 0; color: var(--accent-hi); font-size: 13px; }
+#drop { position: fixed; inset: 0; z-index: 140; display: none; place-items: center; background: rgba(225,26,39,.08); border: 2px dashed var(--accent); pointer-events: none; }
+#drop.show { display: grid; }
+#drop div { background: var(--panel); color: var(--fg); padding: 14px 22px; border-radius: 10px; box-shadow: var(--shadow); font-size: 15px; }
+
+@media (max-width: 720px) {
+  .hide-sm { display: none !important; }
+  .menus .mb { padding: 5px 7px; }
+  .brand span { display: none; }
+  .dinfo { display: none; }
+  #findbar { right: 6px; width: calc(100% - 12px); }
+  .cnt { min-width: 48px; }
+  .dlegend .r { display: none; }
+}
+@media (max-width: 460px) {
+  :root { --fs: 13px; --lh: 20px; }
+  .tab { min-width: 90px; }
+  .st.opt { display: none; }
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="grad"></div>
+  <header>
+    <div class="brand">
+      <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="8" fill="#e11a27"/><path d="M10 7h9l5 5v13H10z" fill="#fff"/><path d="M19 7v5h5z" fill="#f6c1c4"/><rect x="13" y="16" width="8" height="2.2" rx="1.1" fill="#EDAB36"/><rect x="13" y="20.5" width="5.5" height="2.2" rx="1.1" fill="#e11a27" opacity=".55"/></svg>
+      <span>Hana</span>
+    </div>
+    <nav class="menus" id="menus"></nav>
+    <div class="spacer"></div>
+    <div class="tools" id="tools"></div>
+  </header>
+  <div id="tabs"></div>
+  <main id="main">
+    <div id="editor">
+      <div id="gutter"></div>
+      <div id="area">
+        <div id="curline"></div>
+        <pre id="bd"></pre>
+        <div id="welcome">
+          <div class="wcard">
+            <svg width="64" height="64" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="8" fill="#e11a27"/><path d="M10 7h9l5 5v13H10z" fill="#fff"/><path d="M19 7v5h5z" fill="#f6c1c4"/><rect x="13" y="16" width="8" height="2.2" rx="1.1" fill="#EDAB36"/><rect x="13" y="20.5" width="5.5" height="2.2" rx="1.1" fill="#e11a27" opacity=".55"/></svg>
+            <h1><span>Hana</span> Editor</h1>
+            <p>直接输入，或把文件拖到这里打开。<br>自动识别 UTF-8 · Shift_JIS · EUC-JP · GB18030 · Big5 编码</p>
+            <div class="wbtns">
+              <button class="btn primary" data-act="open"></button>
+              <button class="btn" data-act="diff"></button>
+            </div>
+            <div class="wkeys"><kbd>Ctrl</kbd>+<kbd>O</kbd> 打开 · <kbd>Ctrl</kbd>+<kbd>F</kbd> 查找 · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> 对比</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="findbar" class="float">
+      <button class="ib" id="fExpand" data-tip="显示 / 隐藏替换"></button>
+      <div class="row">
+        <input class="inp" id="fInput" placeholder="查找" spellcheck="false" autocomplete="off">
+        <button class="tg" id="fCase" data-tip="区分大小写">Aa</button>
+        <button class="tg" id="fWord" data-tip="全字匹配">ab</button>
+        <button class="tg" id="fRegex" data-tip="正则表达式">.*</button>
+      </div>
+      <div class="row">
+        <span class="cnt" id="fCount"></span>
+        <button class="ib" id="fPrev" data-tip="上一个 (Shift+Enter)"></button>
+        <button class="ib" id="fNext" data-tip="下一个 (Enter)"></button>
+        <button class="ib" id="fClose" data-tip="关闭 (Esc)"></button>
+      </div>
+      <span></span>
+      <div class="row" id="replRow">
+        <input class="inp" id="rInput" placeholder="替换为（正则时可用 $1）" spellcheck="false" autocomplete="off">
+        <button class="tg" id="fInSel" data-tip="仅在选区内替换" style="font-family:var(--ui)">选区</button>
+      </div>
+      <div class="row" id="replRow2">
+        <button class="tb" id="rOne">替换</button>
+        <button class="tb" id="rAll">全部替换</button>
+      </div>
+    </div>
+
+    <div id="gotobar" class="float">
+      <span>跳转到行</span>
+      <input class="inp" id="gInput" inputmode="numeric" autocomplete="off">
+      <span class="hint" id="gHint"></span>
+    </div>
+
+    <section id="diff">
+      <div class="dbar" id="dbar"></div>
+      <div class="dheads">
+        <div class="dhead"><span class="side-chip">左</span><select id="dsel0"></select><button class="ib" data-side="0" data-tip="从文件打开"></button><span class="dinfo" id="dinfo0"></span></div>
+        <div class="dhead"><span class="side-chip">右</span><select id="dsel1"></select><button class="ib" data-side="1" data-tip="从文件打开"></button><span class="dinfo" id="dinfo1"></span></div>
+      </div>
+      <div class="dbody">
+        <div class="dpane" id="dpane0"><div class="dsp"></div></div>
+        <div class="dpane" id="dpane1"><div class="dsp"></div></div>
+        <canvas id="dmap"></canvas>
+      </div>
+      <div class="dlegend">
+        <span><i class="sw" style="background:var(--chg)"></i>修改的行</span>
+        <span><i class="sw" style="background:var(--chgc)"></i>修改的文字</span>
+        <span><i class="sw" style="background:var(--del)"></i>仅左侧有</span>
+        <span><i class="sw" style="background:var(--ins)"></i>仅右侧有</span>
+        <span class="r">双击某行可在编辑器中打开 · 拖放 2 个文件即可直接对比</span>
+      </div>
+      <div class="dempty" id="dempty"></div>
+    </section>
+  </main>
+  <footer>
+    <div class="chip-red" id="stMode">Hana</div>
+    <div id="msg"></div>
+    <button class="st click" id="stPos" data-tip="跳转到行 (Ctrl+G)"></button>
+    <button class="st opt" id="stSel"></button>
+    <button class="st opt hide-sm" id="stCode" data-tip="光标处的字符"></button>
+    <button class="st click opt hide-sm" id="stZoom" data-tip="字体大小（点击恢复）"></button>
+    <button class="st click" id="stEnc" data-tip="保存时的编码（点击切换）"></button>
+    <button class="st click" id="stEol" data-tip="换行符（点击切换）"></button>
+  </footer>
+</div>
+<div id="tip"></div>
+<div id="veil"></div>
+<div id="drop"><div>松开鼠标即可打开文件</div></div>
+<input type="file" id="fileInput" multiple hidden>
+
+<script>
+"use strict";
+/* ======================================================================
+ * 基础工具
+ * ==================================================================== */
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("hana:" + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem("hana:" + k, JSON.stringify(v)); return true; } catch (e) { return false; } },
+};
+const ICONS = {
+  new: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 11v6M9 14h6"/>',
+  open: '<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h7.5A2.5 2.5 0 0 1 21 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5z"/>',
+  save: '<path d="M5 3h11l3 3v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2z" transform="translate(-1 0)"/><path d="M7 3v5h7V3"/><path d="M7 21v-7h9v7"/>',
+  undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+  redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>',
+  find: '<circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.5-4.5"/>',
+  replace: '<path d="M4 8h13l-3.5-3.5"/><path d="M20 16H7l3.5 3.5"/>',
+  goto: '<path d="M4 6h16M4 12h9M4 18h6"/><path d="m16 14 4 4-4 4"/>',
+  diff: '<rect x="3" y="4" width="7.5" height="16" rx="1.6"/><rect x="13.5" y="4" width="7.5" height="16" rx="1.6"/><path d="M5.5 9h2.5M16 13h2.5M5.5 13h2.5"/>',
+  moon: '<path d="M20.5 13.5A8.5 8.5 0 1 1 10.5 3.5a6.6 6.6 0 0 0 10 10z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/>',
+  close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  up: '<path d="m6 15 6-6 6 6"/>',
+  down: '<path d="m6 9 6 6 6-6"/>',
+  right: '<path d="m9 6 6 6-6 6"/>',
+  back: '<path d="M15 6 9 12l6 6"/>',
+  swap: '<path d="M7 4 3 8l4 4"/><path d="M3 8h14"/><path d="m17 20 4-4-4-4"/><path d="M21 16H7"/>',
+  export: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
+  refresh: '<path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v5h-5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+};
+const icon = n => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]}</svg>`;
+const lowerBound = (arr, v) => { let lo = 0, hi = arr.length; while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m] < v) lo = m + 1; else hi = m; } return lo; };
+const upperBound = (arr, v) => { let lo = 0, hi = arr.length; while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m] <= v) lo = m + 1; else hi = m; } return lo; };
+
+/* ======================================================================
+ * 编码：识别 / 解码 / 编码
+ * ==================================================================== */
+const ENC = {
+  "utf-8": { name: "UTF-8", label: "utf-8" },
+  "utf-8-bom": { name: "UTF-8 (BOM)", label: "utf-8" },
+  "shift_jis": { name: "Shift_JIS", label: "shift_jis" },
+  "euc-jp": { name: "EUC-JP", label: "euc-jp" },
+  "iso-2022-jp": { name: "JIS", label: "iso-2022-jp" },
+  "utf-16le": { name: "UTF-16 LE", label: "utf-16le" },
+  "utf-16be": { name: "UTF-16 BE", label: "utf-16be" },
+  "gb18030": { name: "GB18030", label: "gb18030" },
+  "big5": { name: "Big5", label: "big5" },
+  "windows-1252": { name: "Latin-1", label: "windows-1252" },
+};
+const ENC_ORDER = Object.keys(ENC);
+const EOL_NAMES = { "\r\n": "CRLF", "\n": "LF", "\r": "CR" };
+const CANDIDATES = ["shift_jis", "gb18030", "euc-jp", "big5"];
+const RE_KANA = /[\u3041-\u30FF]/g, RE_CJK = /[\u4E00-\u9FFF]/g, RE_PUNCT = /[\u3000-\u303F\uFF01-\uFF5E]/g,
+  RE_HALF = /[\uFF61-\uFF9F]/g, RE_RARE = /[\u0080-\u024F\u3400-\u4DBF\uAC00-\uD7AF]/g, RE_BAD = /[\uFFFD\uE000-\uF8FF]/g;
+const countRe = (s, re) => (s.match(re) || []).length;
+function score(s) {
+  return 2 * countRe(s, RE_KANA) + countRe(s, RE_CJK) + countRe(s, RE_PUNCT)
+    - countRe(s, RE_HALF) - countRe(s, RE_RARE) - 10 * countRe(s, RE_BAD);
+}
+function looksUtf16(b) {
+  const n = Math.min(b.length, 8192) >> 1;
+  if (n < 4) return null;
+  let zo = 0, ze = 0;
+  for (let i = 0; i < n; i++) { if (b[2 * i] === 0) ze++; if (b[2 * i + 1] === 0) zo++; }
+  if (zo / n > 0.3 && ze / n < 0.05) return "utf-16le";
+  if (ze / n > 0.3 && zo / n < 0.05) return "utf-16be";
+  return null;
+}
+function detectEncoding(b) {
+  if (b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF) return "utf-8-bom";
+  if (b[0] === 0xFF && b[1] === 0xFE) return "utf-16le";
+  if (b[0] === 0xFE && b[1] === 0xFF) return "utf-16be";
+  if (!b.length) return "utf-8";
+  const u16 = looksUtf16(b);
+  if (u16) return u16;
+  let ascii = true;
+  for (let i = 0; i < b.length; i++) if (b[i] > 0x7F) { ascii = false; break; }
+  if (ascii) {
+    for (let i = 0; i + 2 < b.length; i++) if (b[i] === 0x1B && b[i + 1] === 0x24 && (b[i + 2] === 0x42 || b[i + 2] === 0x40)) return "iso-2022-jp";
+    return "utf-8";
+  }
+  try { new TextDecoder("utf-8", { fatal: true }).decode(b); return "utf-8"; } catch (e) { /* 不是 UTF-8 */ }
+  const sample = b.subarray(0, 65536);
+  const res = CANDIDATES.map((k, order) => {
+    const s = new TextDecoder(ENC[k].label).decode(sample);
+    return { k, order, s, sc: score(s) };
+  }).sort((x, y) => y.sc - x.sc || x.order - y.order);
+  const best = res[0];
+  if (best.k === "gb18030") {  // GB2312 与 EUC-JP 字节范围重叠，靠假名比例区分
+    const ej = res.find(r => r.k === "euc-jp");
+    if (ej && ej.sc === best.sc) {
+      let non = 0; for (const ch of best.s) if (ch.charCodeAt(0) > 0x7F) non++;
+      if (countRe(best.s, RE_KANA) / (non || 1) > 0.05) return "euc-jp";
+    }
+  }
+  return best.k;
+}
+function decodeBytes(b, key) {
+  const label = ENC[key].label;
+  try { return { text: new TextDecoder(label, { fatal: true }).decode(b), errors: false }; }
+  catch (e) { return { text: new TextDecoder(label).decode(b), errors: true }; }
+}
+function isBinary(b) {
+  const n = Math.min(b.length, 8192);
+  for (let i = 0; i < n; i++) if (b[i] === 0) return true;
+  return false;
+}
+function detectEol(s) {
+  let crlf = 0, lf = 0, cr = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 13) { if (s.charCodeAt(i + 1) === 10) { crlf++; i++; } else cr++; }
+    else if (c === 10) lf++;
+  }
+  const kinds = (crlf > 0) + (lf > 0) + (cr > 0);
+  let eol = null;
+  if (crlf >= lf && crlf >= cr && crlf) eol = "\r\n"; else if (lf >= cr && lf) eol = "\n"; else if (cr) eol = "\r";
+  return { eol, mixed: kinds > 1 };
+}
+
+// 编码表：用浏览器自带的解码器反向生成（打开一次后缓存）
+const TABLES = {};
+function buildDbcs(label, leads, trails) {
+  const bytes = [];
+  for (const l of leads) for (const t of trails) bytes.push(l, t, 10);
+  const segs = new TextDecoder(label).decode(new Uint8Array(bytes)).split("\n");
+  const map = new Map();
+  let k = 0;
+  for (const l of leads) for (const t of trails) {
+    const s = segs[k++];
+    if (s && s.length <= 2 && !s.includes("\uFFFD") && s.codePointAt(0) >= 0x80 && [...s].length === 1 && !map.has(s)) map.set(s, [l, t]);
+  }
+  return map;
+}
+const range = (a, b) => { const r = []; for (let i = a; i <= b; i++) r.push(i); return r; };
+function table(key) {
+  if (TABLES[key]) return TABLES[key];
+  let m;
+  if (key === "shift_jis") {
+    m = buildDbcs("shift_jis", [...range(0x81, 0x9F), ...range(0xE0, 0xEC), ...range(0xEF, 0xFC), 0xED, 0xEE], [...range(0x40, 0x7E), ...range(0x80, 0xFC)]);
+  } else if (key === "euc-jp") {
+    m = buildDbcs("euc-jp", range(0xA1, 0xFE), range(0xA1, 0xFE));
+  } else if (key === "gb18030") {
+    m = buildDbcs("gb18030", range(0x81, 0xFE), [...range(0x40, 0x7E), ...range(0x80, 0xFE)]);
+    const bytes = [], seqs = [];
+    for (let a = 0x81; a <= 0x84; a++) for (let b = 0x30; b <= 0x39; b++) for (let c = 0x81; c <= 0xFE; c++) for (let d = 0x30; d <= 0x39; d++) { bytes.push(a, b, c, d, 10); seqs.push([a, b, c, d]); }
+    const segs = new TextDecoder("gb18030").decode(new Uint8Array(bytes)).split("\n");
+    segs.forEach((s, i) => { if (i < seqs.length && s.length === 1 && s !== "\uFFFD" && !m.has(s)) m.set(s, seqs[i]); });
+  } else if (key === "big5") {
+    m = buildDbcs("big5", [...range(0xA1, 0xFE), ...range(0x81, 0xA0)], [...range(0x40, 0x7E), ...range(0xA1, 0xFE)]);
+  } else if (key === "windows-1252") {
+    m = new Map();
+    const s = new TextDecoder("windows-1252").decode(new Uint8Array(range(0x80, 0xFF)));
+    [...s].forEach((ch, i) => { if (!m.has(ch)) m.set(ch, [0x80 + i]); });
+  }
+  return (TABLES[key] = m);
+}
+class Bytes {
+  constructor(n) { this.a = new Uint8Array(Math.max(16, n)); this.n = 0; }
+  push(...v) { if (this.n + v.length > this.a.length) { const b = new Uint8Array(this.a.length * 2 + v.length); b.set(this.a); this.a = b; } for (const x of v) this.a[this.n++] = x; }
+  out() { return this.a.subarray(0, this.n); }
+}
+class EncodeError extends Error { constructor(ch, index) { super("unencodable"); this.ch = ch; this.index = index; } }
+function encodeText(text, key) {
+  if (key === "utf-8") return new TextEncoder().encode(text);
+  if (key === "utf-8-bom") { const b = new TextEncoder().encode(text); const r = new Uint8Array(b.length + 3); r.set([0xEF, 0xBB, 0xBF]); r.set(b, 3); return r; }
+  if (key === "utf-16le" || key === "utf-16be") {
+    const r = new Uint8Array(text.length * 2 + 2), le = key === "utf-16le";
+    r[0] = le ? 0xFF : 0xFE; r[1] = le ? 0xFE : 0xFF;
+    for (let i = 0; i < text.length; i++) { const c = text.charCodeAt(i); r[2 + 2 * i + (le ? 0 : 1)] = c & 0xFF; r[2 + 2 * i + (le ? 1 : 0)] = c >> 8; }
+    return r;
+  }
+  const out = new Bytes(text.length * 2);
+  const jis = key === "iso-2022-jp";
+  const m = table(jis ? "euc-jp" : key);
+  let mode = 0, idx = 0;  // ISO-2022-JP: 0=ASCII 1=JIS X 0208
+  for (const ch of text) {
+    let cp = ch.codePointAt(0);
+    const at = idx; idx += ch.length;
+    if (key === "shift_jis" || key === "euc-jp" || jis) {
+      if (cp === 0xA5) cp = 0x5C; else if (cp === 0x203E) cp = 0x7E;
+    }
+    if (cp < 0x80) {
+      if (jis && mode) { out.push(0x1B, 0x28, 0x42); mode = 0; }
+      out.push(cp); continue;
+    }
+    if (cp >= 0xFF61 && cp <= 0xFF9F) {
+      if (key === "shift_jis") { out.push(cp - 0xFF61 + 0xA1); continue; }
+      if (key === "euc-jp") { out.push(0x8E, cp - 0xFF61 + 0xA1); continue; }
+    }
+    let c = ch;
+    if ((key === "shift_jis" || key === "euc-jp" || jis) && cp === 0x2212) c = "－";
+    let b = m.get(c);
+    if (!b && key === "gb18030" && cp >= 0x10000) {
+      let lin = cp - 0x10000;
+      const d = lin % 10; lin = (lin - d) / 10; const cc = lin % 126; lin = (lin - cc) / 126; const bb = lin % 10; const aa = (lin - bb) / 10;
+      b = [0x90 + aa, 0x30 + bb, 0x81 + cc, 0x30 + d];
+    }
+    if (!b || (jis && (b.length !== 2 || b[0] < 0xA1))) throw new EncodeError(ch, at);
+    if (jis) { if (!mode) { out.push(0x1B, 0x24, 0x42); mode = 1; } out.push(b[0] - 0x80, b[1] - 0x80); }
+    else out.push(...b);
+  }
+  if (jis && mode) out.push(0x1B, 0x28, 0x42);
+  return out.out();
+}
+
+/* ======================================================================
+ * 文件对比算法
+ * ==================================================================== */
+// Myers O(ND)，返回相同元素的配对下标；超过 maxD 时返回 null
+function myers(a, b, maxD) {
+  const n = a.length, m = b.length, max = n + m, off = max + 1;
+  const v = new Int32Array(2 * max + 3);
+  const trace = [];
+  for (let d = 0; d <= max; d++) {
+    if (d > maxD) return null;
+    trace.push(v.slice(off - d - 1, off + d + 2));
+    for (let k = -d; k <= d; k += 2) {
+      let x = (k === -d || (k !== d && v[off + k - 1] < v[off + k + 1])) ? v[off + k + 1] : v[off + k - 1] + 1;
+      let y = x - k;
+      while (x < n && y < m && a[x] === b[y]) { x++; y++; }
+      v[off + k] = x;
+      if (x >= n && y >= m) {
+        const pi = [], pj = [];
+        let cx = n, cy = m;
+        for (let dd = d; dd >= 0; dd--) {
+          const t = trace[dd], base = dd + 1, kk = cx - cy;
+          const pk = (kk === -dd || (kk !== dd && t[kk - 1 + base] < t[kk + 1 + base])) ? kk + 1 : kk - 1;
+          const px = t[pk + base], py = px - pk;
+          while (cx > px && cy > py && cx > 0 && cy > 0) { cx--; cy--; pi.push(cx); pj.push(cy); }
+          cx = px; cy = py;
+        }
+        return { pi: pi.reverse(), pj: pj.reverse() };
+      }
+    }
+  }
+  return { pi: [], pj: [] };
+}
+function diffOpcodes(a, b) {
+  const n = a.length, m = b.length;
+  let p = 0; while (p < n && p < m && a[p] === b[p]) p++;
+  let s = 0; while (s < n - p && s < m - p && a[n - 1 - s] === b[m - 1 - s]) s++;
+  const ops = [];
+  if (p) ops.push(["equal", 0, p, 0, p]);
+  const A = a.slice(p, n - s), B = b.slice(p, m - s);
+  if (A.length || B.length) {
+    const r = (A.length && B.length) ? myers(A, B, 2500) : { pi: [], pj: [] };
+    if (!r) ops.push(["replace", p, n - s, p, m - s]);
+    else {
+      let i = 0, j = 0;
+      for (let t = 0; t <= r.pi.length; t++) {
+        const x = t < r.pi.length ? r.pi[t] : A.length, y = t < r.pj.length ? r.pj[t] : B.length;
+        if (x > i || y > j) ops.push([x > i && y > j ? "replace" : x > i ? "delete" : "insert", i + p, x + p, j + p, y + p]);
+        if (t < r.pi.length) {
+          const last = ops[ops.length - 1];
+          if (last && last[0] === "equal" && last[2] === x + p && last[4] === y + p) { last[2]++; last[4]++; }
+          else ops.push(["equal", x + p, x + p + 1, y + p, y + p + 1]);
+        }
+        i = x + 1; j = y + 1;
+      }
+    }
+  }
+  if (s) {
+    const last = ops[ops.length - 1];
+    if (last && last[0] === "equal" && last[2] === n - s) { last[2] = n; last[4] = m; }
+    else ops.push(["equal", n - s, n, m - s, m]);
+  }
+  return ops;
+}
+const codes = s => { const r = new Int32Array(s.length); for (let i = 0; i < s.length; i++) r[i] = s.charCodeAt(i); return r; };
+function similar(x, y) {
+  const lx = x.length, ly = y.length;
+  if (!lx && !ly) return 1;
+  if (2 * Math.min(lx, ly) / (lx + ly) < 0.5) return 0;
+  const cnt = new Map(); let inter = 0;
+  for (let i = 0; i < lx; i++) { const c = x.charCodeAt(i); cnt.set(c, (cnt.get(c) || 0) + 1); }
+  for (let i = 0; i < ly; i++) { const c = y.charCodeAt(i), v = cnt.get(c); if (v) { inter++; cnt.set(c, v - 1); } }
+  if (2 * inter / (lx + ly) < 0.5) return 0;
+  const r = myers(codes(x), codes(y), 300);
+  if (!r) return 0;
+  const q = 2 * r.pi.length / (lx + ly);
+  return q >= 0.5 ? q : 0;
+}
+function alignBlock(a, b) {
+  const n = a.length, m = b.length, anchors = [];
+  if (n * m > 1 && n * m <= 4000) {
+    const sim = a.map(x => b.map(y => similar(x, y)));
+    const dp = Array.from({ length: n + 1 }, () => new Float64Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) {
+      let best = Math.max(dp[i + 1][j], dp[i][j + 1]);
+      if (sim[i][j] > 0) best = Math.max(best, sim[i][j] + dp[i + 1][j + 1]);
+      dp[i][j] = best;
+    }
+    let i = 0, j = 0;
+    while (i < n && j < m) {
+      if (sim[i][j] > 0 && dp[i][j] === sim[i][j] + dp[i + 1][j + 1]) { anchors.push([i, j]); i++; j++; }
+      else if (dp[i][j] === dp[i + 1][j]) i++;
+      else j++;
+    }
+  }
+  const pairs = [];
+  let pi = 0, pj = 0;
+  for (const [ai, aj] of [...anchors, [n, m]]) {
+    const ga = ai - pi, gb = aj - pj;
+    for (let k = 0; k < Math.max(ga, gb); k++) pairs.push([k < ga ? pi + k : -1, k < gb ? pj + k : -1]);
+    if (ai < n && aj < m) pairs.push([ai, aj]);
+    pi = ai + 1; pj = aj + 1;
+  }
+  return pairs;
+}
+function charSpans(la, lb) {
+  if (la.length > 3000 || lb.length > 3000) return null;
+  const r = myers(codes(la), codes(lb), 800);
+  if (!r || 2 * r.pi.length / ((la.length + lb.length) || 1) < 0.3) return null;
+  const L = [], R = [];
+  let i = 0, j = 0;
+  for (let t = 0; t <= r.pi.length; t++) {
+    const x = t < r.pi.length ? r.pi[t] : la.length, y = t < r.pj.length ? r.pj[t] : lb.length;
+    if (x > i) L.push([i, x]);
+    if (y > j) R.push([j, y]);
+    i = x + 1; j = y + 1;
+  }
+  return [L, R];
+}
+function splitLines(t) { if (!t) return []; const l = t.split("\n"); if (l[l.length - 1] === "") l.pop(); return l; }
+
+/* ======================================================================
+ * 设置与状态
+ * ==================================================================== */
+const S = Object.assign({ theme: document.documentElement.dataset.theme === "light" ? "light" : "dark", fontSize: 14, tabWidth: 4,
+  lineNumbers: true, curLine: true, zenkaku: true, defaultEncoding: "utf-8", defaultEol: "\r\n" }, store.get("settings", {}));
+const saveSettings = () => store.set("settings", S);
+const tabs = [];
+let cur = null, untitledCounter = 0, LH = 22, chW = 8;
+const PT = 6, PL = 12;
+const area = $("#area"), gutter = $("#gutter"), bd = $("#bd"), curlineEl = $("#curline");
+const measureCtx = document.createElement("canvas").getContext("2d");
+
+function applyTheme() {
+  document.documentElement.dataset.theme = S.theme;
+  $("#tb-theme").innerHTML = icon(S.theme === "dark" ? "sun" : "moon");
+  drawMap();
+}
+function applyFont() {
+  const small = matchMedia("(max-width: 460px)").matches;
+  const fs = small ? Math.max(8, S.fontSize - 1) : S.fontSize;
+  LH = Math.round(fs * 1.55);
+  const r = document.documentElement.style;
+  r.setProperty("--fs", fs + "px"); r.setProperty("--lh", LH + "px"); r.setProperty("--tab", S.tabWidth);
+  const ff = getComputedStyle(document.documentElement).getPropertyValue("--mono");
+  measureCtx.font = `${fs}px ${ff}`;
+  chW = measureCtx.measureText("0").width || fs * 0.55;
+  scheduleRender(); if (D.open) renderDiff();
+  updateStatus();
+}
+function textWidth(s) {
+  let col = 0, w = 0, seg = "";
+  for (const ch of s) {
+    if (ch === "\t") { w += measureCtx.measureText(seg).width; seg = ""; const cols = Math.round(w / chW); const next = (Math.floor(cols / S.tabWidth) + 1) * S.tabWidth; w = next * chW; }
+    else seg += ch;
+    col++;
+  }
+  return w + measureCtx.measureText(seg).width;
+}
+
+/* ======================================================================
+ * 通用界面：提示、菜单、对话框、消息
+ * ==================================================================== */
+let tipTimer = null;
+const tipEl = $("#tip");
+document.addEventListener("mouseover", e => {
+  const t = e.target.closest("[data-tip]");
+  clearTimeout(tipTimer); tipEl.style.display = "none";
+  if (!t) return;
+  tipTimer = setTimeout(() => {
+    tipEl.textContent = t.dataset.tip; tipEl.style.display = "block";
+    const r = t.getBoundingClientRect(), w = tipEl.offsetWidth, h = tipEl.offsetHeight;
+    let x = Math.min(innerWidth - w - 6, Math.max(6, r.left + r.width / 2 - w / 2));
+    let y = r.bottom + 6; if (y + h > innerHeight - 4) y = r.top - h - 6;
+    tipEl.style.left = x + "px"; tipEl.style.top = y + "px";
+  }, 450);
+});
+document.addEventListener("mousedown", () => { clearTimeout(tipTimer); tipEl.style.display = "none"; }, true);
+
+let menuEl = null, menuAnchor = null;
+function closeMenu() { if (menuEl) { menuEl.remove(); menuEl = null; } if (menuAnchor) { menuAnchor.classList.remove("open"); menuAnchor = null; } }
+function showMenu(anchor, items, opt = {}) {
+  closeMenu();
+  const m = document.createElement("div");
+  m.className = "menu";
+  for (const it of items) {
+    if (it === "-") { m.insertAdjacentHTML("beforeend", '<div class="msep"></div>'); continue; }
+    if (it.header) { const h = document.createElement("div"); h.className = "mhd"; h.textContent = it.header; m.append(h); continue; }
+    const d = document.createElement("div");
+    d.className = "mi" + (it.disabled ? " dis" : "");
+    d.innerHTML = `<span class="ck">${it.checked ? "✓" : ""}</span><span class="lb"></span><span class="acc"></span>`;
+    d.querySelector(".lb").textContent = it.label;
+    d.querySelector(".acc").textContent = it.accel || "";
+    d.addEventListener("click", ev => { ev.stopPropagation(); closeMenu(); it.action && it.action(); });
+    m.append(d);
+  }
+  document.body.append(m);
+  menuEl = m;
+  const r = anchor.getBoundingClientRect(), w = m.offsetWidth, h = m.offsetHeight;
+  let x = r.left, y = opt.up ? r.top - h - 4 : r.bottom + 4;
+  if (x + w > innerWidth - 6) x = Math.max(6, r.right - w);
+  if (y + h > innerHeight - 6) y = Math.max(6, r.top - h - 4);
+  if (y < 6) y = 6;
+  m.style.left = x + "px"; m.style.top = y + "px";
+  if (opt.mark) { anchor.classList.add("open"); menuAnchor = anchor; }
+}
+document.addEventListener("mousedown", e => { if (menuEl && !menuEl.contains(e.target) && !e.target.closest(".mb.open")) closeMenu(); });
+window.addEventListener("blur", closeMenu);
+window.addEventListener("resize", () => { closeMenu(); applyFont(); });
+
+const veil = $("#veil");
+let dlgResolve = null;
+function dialog({ title, body, html, buttons = [{ label: "确定", value: true, primary: true }], input = null }) {
+  return new Promise(resolve => {
+    if (dlgResolve) dlgResolve(null);
+    dlgResolve = resolve;
+    veil.innerHTML = "";
+    const d = document.createElement("div");
+    d.className = "dlg";
+    d.innerHTML = `<h3></h3><div class="bd"></div><div class="ft"></div>`;
+    d.querySelector("h3").textContent = title || "Hana Editor";
+    const b = d.querySelector(".bd");
+    if (html) b.innerHTML = html; else b.textContent = body || "";
+    let inp = null;
+    if (input) { inp = document.createElement("input"); inp.className = "inp"; inp.value = input.value || ""; inp.spellcheck = false; b.append(inp); }
+    const finish = v => { veil.classList.remove("show"); veil.innerHTML = ""; dlgResolve = null; resolve(v); };
+    for (const bt of buttons) {
+      const e = document.createElement("button");
+      e.className = "btn" + (bt.primary ? " primary" : "");
+      e.textContent = bt.label;
+      e.onclick = () => finish(inp ? (bt.value ? inp.value : null) : bt.value);
+      d.querySelector(".ft").append(e);
+    }
+    d.addEventListener("keydown", e => {
+      e.stopPropagation();
+      if (e.key === "Escape") finish(null);
+      if (e.key === "Enter" && !e.isComposing) { const p = buttons.find(x => x.primary); if (p) finish(inp ? inp.value : p.value); }
+    });
+    veil.append(d);
+    veil.classList.add("show");
+    setTimeout(() => { if (inp) { inp.focus(); const dot = inp.value.lastIndexOf("."); inp.setSelectionRange(0, dot > 0 ? dot : inp.value.length); } else d.querySelector(".btn.primary, .btn")?.focus(); }, 0);
+  });
+}
+veil.addEventListener("mousedown", e => { if (e.target === veil && dlgResolve) { const r = dlgResolve; veil.classList.remove("show"); veil.innerHTML = ""; dlgResolve = null; r(null); } });
+
+let msgTimer = null;
+function flash(msg, ms = 4000) {
+  $("#msg").textContent = msg;
+  clearTimeout(msgTimer);
+  if (msg) msgTimer = setTimeout(() => { $("#msg").textContent = ""; }, ms);
+}
+
+/* ======================================================================
+ * 标签与编辑器
+ * ==================================================================== */
+function newTab(opts = {}) {
+  const ta = document.createElement("textarea");
+  ta.className = "ed"; ta.spellcheck = false; ta.wrap = "off";
+  ta.setAttribute("autocapitalize", "off"); ta.setAttribute("autocomplete", "off");
+  ta.style.display = "none";
+  ta.value = opts.text || "";
+  area.insertBefore(ta, $("#welcome"));
+  const t = {
+    id: Math.random().toString(36).slice(2), name: opts.name || null, untitled: "无标题 " + (++untitledCounter),
+    ta, encoding: opts.encoding || S.defaultEncoding, eol: opts.eol || S.defaultEol,
+    saved: opts.saved != null ? opts.saved : (opts.text || ""), bytes: opts.bytes || null, handle: opts.handle || null,
+    ls: null, mod: false, el: null,
+  };
+  const el = document.createElement("div");
+  el.className = "tab";
+  el.innerHTML = `<span class="nm"></span><span class="x" title="关闭"><span class="dot"></span><span class="cross">×</span></span>`;
+  el.addEventListener("mousedown", e => { if (e.button === 1) { e.preventDefault(); closeTab(t); } });
+  el.addEventListener("click", e => { if (e.target.closest(".x")) closeTab(t); else selectTab(t); });
+  el.addEventListener("contextmenu", e => { e.preventDefault(); tabMenu(t, el); });
+  t.el = el;
+  $("#tabs").insertBefore(el, $("#tabs .tab-add"));
+  tabs.push(t);
+  ta.addEventListener("input", () => onInput(t));
+  ta.addEventListener("scroll", scheduleRender);
+  ta.addEventListener("keydown", e => onEditorKey(t, e));
+  ta.addEventListener("keyup", updateCursor);
+  ta.addEventListener("mouseup", updateCursor);
+  ta.addEventListener("focus", updateCursor);
+  refreshTab(t);
+  if (opts.select !== false) selectTab(t);
+  return t;
+}
+const tabName = t => t.name || t.untitled;
+const isPristine = t => !t.name && !t.ta.value && !t.mod;
+function refreshTab(t) {
+  t.mod = t.ta.value !== t.saved;
+  t.el.querySelector(".nm").textContent = tabName(t);
+  t.el.title = tabName(t) + (t.mod ? "（未保存）" : "");
+  t.el.classList.toggle("mod", t.mod);
+  if (t === cur) document.title = `${tabName(t)}${t.mod ? " ●" : ""} — Hana Editor`;
+}
+function selectTab(t) {
+  if (cur && cur !== t) cur.ta.style.display = "none";
+  cur = t;
+  t.ta.style.display = "";
+  for (const x of tabs) x.el.classList.toggle("active", x === t);
+  t.el.scrollIntoView({ block: "nearest", inline: "nearest" });
+  refreshTab(t);
+  if (F.open) findLive(false);
+  scheduleRender(); updateStatus();
+  if (!D.open && !veil.classList.contains("show")) t.ta.focus({ preventScroll: true });
+}
+async function closeTab(t) {
+  if (t.mod && t.ta.value) {
+    selectTab(t);
+    const a = await dialog({ title: "关闭标签", body: `是否保存对「${tabName(t)}」的修改？`, buttons: [
+      { label: "保存", value: "save", primary: true }, { label: "不保存", value: "discard" }, { label: "取消", value: null }] });
+    if (!a) return false;
+    if (a === "save" && !(await saveTab(t))) return false;
+  }
+  const i = tabs.indexOf(t);
+  tabs.splice(i, 1); t.el.remove(); t.ta.remove();
+  if (cur === t) cur = null;
+  if (!tabs.length) newTab(); else if (!cur) selectTab(tabs[Math.min(i, tabs.length - 1)]);
+  persistSoon();
+  return true;
+}
+function cycleTab(step) { if (tabs.length > 1) selectTab(tabs[(tabs.indexOf(cur) + step + tabs.length) % tabs.length]); }
+function tabMenu(t, el) {
+  showMenu(el, [
+    { label: "关闭", accel: "Alt+W", action: () => closeTab(t) },
+    { label: "关闭其他标签", disabled: tabs.length < 2, action: async () => { for (const x of [...tabs]) if (x !== t && !(await closeTab(x))) return; } },
+    "-",
+    { label: "与保存的版本对比", disabled: !t.mod, action: () => { selectTab(t); diffWithSaved(); } },
+    { label: "与当前标签对比", disabled: t === cur, action: () => openDiff(srcTab(cur), srcTab(t)) },
+  ]);
+}
+function lineStarts(t) {
+  if (!t.ls) {
+    const s = t.ta.value, a = [0];
+    let i = -1;
+    while ((i = s.indexOf("\n", i + 1)) !== -1) a.push(i + 1);
+    t.ls = a;
+  }
+  return t.ls;
+}
+const lineOf = (t, off) => upperBound(lineStarts(t), off) - 1;
+
+let inputRaf = 0;
+function onInput(t) {
+  t.ls = null;
+  if (!inputRaf) inputRaf = requestAnimationFrame(() => {
+    inputRaf = 0;
+    refreshTab(t); scheduleRender(); updateStatus();
+    if (F.open) findLiveSoon(400, false);
+    persistSoon();
+  });
+}
+function insertText(ta, s) {
+  ta.focus({ preventScroll: true });
+  let ok = false;
+  try { ok = s === "" ? document.execCommand("delete") : document.execCommand("insertText", false, s); } catch (e) { ok = false; }
+  if (!ok) { ta.setRangeText(s, ta.selectionStart, ta.selectionEnd, "end"); ta.dispatchEvent(new Event("input")); }
+}
+function replaceRange(ta, a, b, s, select) {
+  ta.focus({ preventScroll: true });
+  const top = ta.scrollTop, left = ta.scrollLeft;
+  ta.setSelectionRange(a, b);
+  insertText(ta, s);
+  if (select) ta.setSelectionRange(a, a + s.length);
+  ta.scrollTop = top; ta.scrollLeft = left;
+}
+function onEditorKey(t, e) {
+  if (e.isComposing || e.keyCode === 229) return;
+  const ta = t.ta;
+  if (e.key === "Tab" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); insertText(ta, "\t"); }
+  else if (e.key === "Enter" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+    const v = ta.value, s = ta.selectionStart;
+    const ls = v.lastIndexOf("\n", s - 1) + 1;
+    const indent = /^[ \t\u3000]*/.exec(v.slice(ls, s))[0];
+    if (indent) { e.preventDefault(); insertText(ta, "\n" + indent); }
+  } else if (e.key === "Escape") {
+    if (F.open) closeFind(); else clearFound();
+  }
+  setTimeout(updateCursor, 0);
+}
+
+/* ---- 渲染：行号、当前行、查找高亮、全角空格 ---- */
+let renderRaf = 0;
+function scheduleRender() { if (!renderRaf) renderRaf = requestAnimationFrame(renderEditor); }
+function renderEditor() {
+  renderRaf = 0;
+  const t = cur;
+  if (!t) return;
+  const ta = t.ta, text = ta.value, ls = lineStarts(t), total = ls.length;
+  const st = ta.scrollTop, sl = ta.scrollLeft, h = ta.clientHeight || area.clientHeight;
+  const first = Math.max(0, Math.floor((st - PT) / LH)), last = Math.min(total - 1, Math.ceil((st - PT + h) / LH));
+  const selStart = ta.selectionStart, hasSel = selStart !== ta.selectionEnd;
+  const curLn = lineOf(t, selStart);
+  $("#welcome").classList.toggle("show", tabs.length === 1 && isPristine(t));
+  // 行号
+  if (S.lineNumbers) {
+    gutter.style.display = "";
+    const w = Math.ceil(chW * Math.max(3, String(total).length) + 28);
+    if (gutter.offsetWidth !== w) gutter.style.width = w + "px";
+    let html = "";
+    for (let i = first; i <= last; i++) html += `<div class="n${i === curLn ? " cur" : ""}" style="top:${PT + i * LH - st}px">${i + 1}</div>`;
+    gutter.innerHTML = html;
+  } else gutter.style.display = "none";
+  // 当前行
+  if (S.curLine && !hasSel && curLn >= first - 1 && curLn <= last + 1) {
+    curlineEl.style.display = "block"; curlineEl.style.top = (PT + curLn * LH - st) + "px";
+  } else curlineEl.style.display = "none";
+  // 高亮层
+  const a = ls[first] || 0, b = last + 1 < total ? ls[last + 1] - 1 : text.length;
+  const showFind = F.open && F.tabId === t.id && F.starts.length;
+  if (b - a > 400000 || (!showFind && !S.zenkaku)) { bd.textContent = ""; return; }
+  const s = text.slice(a, b), n = s.length;
+  const flags = new Uint8Array(n);
+  let any = false;
+  if (showFind) {
+    let k = lowerBound(F.ends, a + 1);
+    for (; k < F.starts.length && F.starts[k] < b; k++) {
+      const f = k === F.cur ? 2 : 1;
+      for (let i = Math.max(0, F.starts[k] - a), e = Math.min(n, F.ends[k] - a); i < e; i++) flags[i] |= f;
+      any = true;
+    }
+  }
+  if (S.zenkaku) for (let i = s.indexOf("\u3000"); i !== -1; i = s.indexOf("\u3000", i + 1)) { flags[i] |= 4; any = true; }
+  if (!any) { bd.textContent = ""; return; }
+  let html = "", i = 0;
+  while (i < n) {
+    const f = flags[i]; let j = i + 1;
+    while (j < n && flags[j] === f) j++;
+    const run = esc(s.slice(i, j));
+    html += f ? `<i class="f${f}">${run}</i>` : run;
+    i = j;
+  }
+  bd.innerHTML = html;
+  bd.style.transform = `translate(${PL - sl}px, ${PT + first * LH - st}px)`;
+}
+
+/* ---- 状态栏 ---- */
+let cursorRaf = 0;
+function updateCursor() { if (!cursorRaf) cursorRaf = requestAnimationFrame(() => { cursorRaf = 0; updateStatus(); scheduleRender(); }); }
+document.addEventListener("selectionchange", () => { if (cur && document.activeElement === cur.ta) updateCursor(); });
+function updateStatus() {
+  const t = cur;
+  if (!t) return;
+  const ta = t.ta, v = ta.value, s = ta.selectionStart, e = ta.selectionEnd;
+  const ln = lineOf(t, s), col = s - lineStarts(t)[ln];
+  $("#stPos").textContent = `行 ${ln + 1}，列 ${col + 1}`;
+  $("#stSel").textContent = e > s ? `已选 ${e - s} 字 · ${lineOf(t, e) - ln + 1} 行` : `${lineStarts(t).length} 行`;
+  const ch = v.codePointAt(s);
+  $("#stCode").textContent = s >= v.length ? "EOF" : ch === 10 ? "换行" : "U+" + ch.toString(16).toUpperCase().padStart(4, "0");
+  $("#stZoom").textContent = Math.round(S.fontSize / 14 * 100) + "%";
+  $("#stEnc").textContent = ENC[t.encoding].name;
+  $("#stEol").textContent = EOL_NAMES[t.eol];
+}
+
+/* ======================================================================
+ * 打开 / 保存
+ * ==================================================================== */
+const fileInput = $("#fileInput");
+let fileTarget = null;
+function openDialog(target = null) {
+  fileTarget = target;
+  fileInput.value = "";
+  fileInput.click();
+}
+fileInput.addEventListener("change", async () => {
+  const files = [...fileInput.files], target = fileTarget;
+  fileTarget = null;
+  if (target != null) { if (files[0]) await loadDiffSide(target, files[0]); return; }
+  for (const f of files) await openFile(f);
+});
+async function readFile(f) {
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  return bytes;
+}
+function decodeForEditor(bytes, enc) {
+  const key = enc || detectEncoding(bytes);
+  const r = decodeBytes(bytes, key);
+  const e = detectEol(r.text);
+  const text = r.text.replace(/\r\n?/g, "\n");
+  return { text, key, eol: e.eol || S.defaultEol, mixed: e.mixed, errors: r.errors };
+}
+async function openFile(f, handle = null) {
+  if (f.size > 40 * 1024 * 1024) {
+    const ok = await dialog({ title: "打开文件", body: `${f.name} 较大（${(f.size / 1048576).toFixed(0)} MB），在浏览器中编辑可能很慢。是否继续？`, buttons: [{ label: "继续", value: true, primary: true }, { label: "取消", value: false }] });
+    if (!ok) return;
+  }
+  const bytes = await readFile(f);
+  if (isBinary(bytes) && !looksUtf16(bytes)) {
+    const ok = await dialog({ title: "打开文件", body: `${f.name} 看起来是二进制文件。仍然以文本方式打开吗？`, buttons: [{ label: "打开", value: true, primary: true }, { label: "取消", value: false }] });
+    if (!ok) return;
+  }
+  const d = decodeForEditor(bytes);
+  let t = tabs.find(x => x.name === f.name && !x.mod && x.ta.value === d.text);
+  if (!t) {
+    t = (cur && isPristine(cur)) ? cur : newTab({ select: false });
+    t.name = f.name; t.ta.value = d.text; t.saved = d.text; t.encoding = d.key; t.eol = d.eol;
+    t.bytes = bytes.length < 30 * 1048576 ? bytes : null; t.handle = handle; t.ls = null;
+    t.ta.scrollTop = 0; t.ta.scrollLeft = 0; t.ta.setSelectionRange(0, 0);
+  }
+  selectTab(t);
+  const notes = [];
+  if (d.errors) notes.push(`部分字节无法按 ${ENC[d.key].name} 解码（显示为 \uFFFD），可在「文件 → 用指定编码重新打开」中更换`);
+  if (d.mixed) notes.push(`文件混用了多种换行符，保存时将统一为 ${EOL_NAMES[d.eol]}`);
+  flash(notes.length ? notes.join("；") : `已打开 ${f.name}（${ENC[d.key].name} · ${EOL_NAMES[d.eol]}）`, notes.length ? 10000 : 4000);
+  persistSoon();
+}
+async function reopenWith(key) {
+  const t = cur;
+  if (!t || !t.bytes) { flash("当前标签没有可重新解码的原始文件"); return; }
+  if (t.mod) {
+    const ok = await dialog({ title: "重新打开", body: "重新打开会丢失未保存的修改。是否继续？", buttons: [{ label: "继续", value: true, primary: true }, { label: "取消", value: false }] });
+    if (!ok) return;
+  }
+  const d = decodeForEditor(t.bytes, key);
+  replaceRange(t.ta, 0, t.ta.value.length, d.text);
+  t.ta.setSelectionRange(0, 0); t.ta.scrollTop = 0;
+  t.saved = d.text; t.encoding = key; t.eol = d.eol; t.ls = null;
+  refreshTab(t); updateStatus(); scheduleRender();
+  flash(d.errors ? `用 ${ENC[key].name} 解码时有无法识别的字节` : `已用 ${ENC[key].name} 重新打开`);
+}
+
+let downloadsP = null;
+function getDownloads() {
+  if (!downloadsP) {
+    downloadsP = (window.claude && typeof window.claude.use === "function")
+      ? Promise.resolve(window.claude.use("downloads")).catch(() => null)
+      : Promise.resolve(null);
+  }
+  return downloadsP;
+}
+if (window.claude && typeof window.claude.use === "function") getDownloads();
+
+async function encodeTab(t) {
+  const text = t.ta.value.replace(/\n/g, t.eol);
+  for (;;) {
+    try { return encodeText(text, t.encoding); }
+    catch (e) {
+      if (!(e instanceof EncodeError)) throw e;
+      const ok = await dialog({ title: "无法用该编码保存", body: `编码 ${ENC[t.encoding].name} 无法保存字符「${e.ch}」。\n改用 UTF-8 保存吗？`, buttons: [{ label: "改用 UTF-8", value: true, primary: true }, { label: "取消", value: false }] });
+      if (!ok) return null;
+      t.encoding = "utf-8"; updateStatus();
+    }
+  }
+}
+async function saveBlob(filename, bytes) {
+  const blob = new Blob([bytes], { type: "application/octet-stream" });
+  const dl = await Promise.race([getDownloads(), new Promise(r => setTimeout(() => r("timeout"), 4000))]);
+  if (dl && dl !== "timeout") {
+    let name = filename;
+    for (;;) {
+      try { await dl.save({ filename: name, data: blob }); return name; }
+      catch (e) {
+        const code = e && e.code;
+        if (code === "declined") { flash("已取消保存"); return null; }
+        if (code === "rejected_extension" || code === "extension_not_enabled") {
+          const alt = (name.replace(/\.[^.\\/]*$/, "") || "file") + ".txt";
+          if (alt === name) { flash("此环境无法保存该文件"); return null; }
+          const ok = await dialog({ title: "保存", body: `这里只能下载常见扩展名的文件（如 txt、md、csv、json、html）。\n改为保存为「${alt}」吗？内容和编码不变。`, buttons: [{ label: "保存为 .txt", value: true, primary: true }, { label: "取消", value: false }] });
+          if (!ok) return null;
+          name = alt; continue;
+        }
+        if (code === "rate_limited") { flash("已有一个保存请求在等待确认，请稍后再试"); return null; }
+        if (code === "host_unavailable") { flash("当前环境无法保存文件，请在电脑浏览器中打开此页面"); return null; }
+        break;
+      }
+    }
+  }
+  try {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = filename; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    return filename;
+  } catch (e) { flash("保存失败：" + e.message); return null; }
+}
+async function saveTab(t = cur, saveAs = false) {
+  if (!t) return false;
+  const bytes = await encodeTab(t);
+  if (!bytes) return false;
+  if (t.handle && !saveAs) {
+    try { const w = await t.handle.createWritable(); await w.write(bytes); await w.close(); markSaved(t, t.name); return true; }
+    catch (e) { /* 改用下载 */ }
+  }
+  let name = t.name;
+  if (!name || saveAs) {
+    name = await dialog({ title: saveAs ? "另存为" : "保存", body: "文件名：", input: { value: t.name || t.untitled.replace(" ", "") + ".txt" }, buttons: [{ label: "保存", value: true, primary: true }, { label: "取消", value: false }] });
+    if (!name) return false;
+    name = name.trim().replace(/[\\/:*?"<>|]/g, "_") || "untitled.txt";
+  }
+  const saved = await saveBlob(name, bytes);
+  if (!saved) return false;
+  markSaved(t, saved);
+  return true;
+}
+function markSaved(t, name) {
+  t.name = name; t.saved = t.ta.value; t.bytes = null;
+  refreshTab(t); persistSoon();
+  flash(`已保存 ${name}（${ENC[t.encoding].name} / ${EOL_NAMES[t.eol]}）`);
+}
+async function saveAll() { for (const t of tabs) if (t.mod) { selectTab(t); if (!(await saveTab(t))) return; } }
+
+/* ---- 会话保存（刷新页面后恢复标签） ---- */
+let persistTimer = null;
+function persistSoon() { clearTimeout(persistTimer); persistTimer = setTimeout(persist, 800); }
+function persist() {
+  const data = tabs.map(t => ({ name: t.name, text: t.ta.value, saved: t.saved === t.ta.value ? null : t.saved, encoding: t.encoding, eol: t.eol }));
+  const size = data.reduce((n, d) => n + d.text.length + (d.saved ? d.saved.length : 0), 0);
+  if (size > 1500000 || !store.set("session", { tabs: data, active: tabs.indexOf(cur) })) store.set("session", null);
+}
+
+/* ======================================================================
+ * 查找 / 替换 / 跳转
+ * ==================================================================== */
+const F = { open: false, tabId: null, starts: [], ends: [], cur: -1, case: false, word: false, regex: false, insel: false, history: [], hpos: -1, timer: null };
+const fb = $("#findbar"), fIn = $("#fInput"), rIn = $("#rInput");
+function buildRegex(flags = "g") {
+  const q = fIn.value;
+  if (!q) return null;
+  let p = F.regex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (F.word) p = `(?<![\\p{L}\\p{N}_])(?:${p})(?![\\p{L}\\p{N}_])`;
+  return new RegExp(p, flags + "mu" + (F.case ? "" : "i"));
+}
+function openFind(replace = false) {
+  const t = cur;
+  if (t) {
+    const sel = t.ta.value.slice(t.ta.selectionStart, t.ta.selectionEnd);
+    if (sel && !sel.includes("\n") && sel.length < 200) fIn.value = F.regex ? sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : sel;
+  }
+  F.open = true;
+  fb.classList.add("show");
+  setReplace(replace || fb.classList.contains("repl"));
+  const target = replace && fIn.value && document.activeElement !== fIn ? rIn : fIn;
+  target.focus(); target.select();
+  F.origin = t ? t.ta.selectionStart : 0;
+  findLive(true);
+}
+function setReplace(on) {
+  fb.classList.toggle("repl", on);
+  $("#fExpand").innerHTML = icon(on ? "down" : "right");
+}
+function closeFind() {
+  F.open = false; fb.classList.remove("show");
+  clearFound();
+  if (cur) cur.ta.focus({ preventScroll: true });
+}
+function clearFound() { F.starts = []; F.ends = []; F.cur = -1; scheduleRender(); }
+function findLiveSoon(ms = 150, move = true) { clearTimeout(F.timer); F.timer = setTimeout(() => findLive(move), ms); }
+function setCount(s, bad = false) { const c = $("#fCount"); c.textContent = s; c.classList.toggle("bad", bad); }
+function computeMatches() {
+  const t = cur;
+  F.starts = []; F.ends = []; F.cur = -1; F.tabId = t ? t.id : null;
+  if (!t || !fIn.value) return "empty";
+  let rx;
+  try { rx = buildRegex(); } catch (e) { return "bad"; }
+  const v = t.ta.value;
+  let m, guard = 0;
+  rx.lastIndex = 0;
+  while ((m = rx.exec(v)) && guard++ < 200000) {
+    if (m[0].length === 0) { rx.lastIndex++; continue; }
+    F.starts.push(m.index); F.ends.push(m.index + m[0].length);
+  }
+  return "ok";
+}
+function findLive(move = true) {
+  if (!F.open) return;
+  const t = cur;
+  if (t && t.ta.value.length > 8 * 1048576 && move) { setCount("按 Enter 查找"); return; }
+  const r = computeMatches();
+  if (r === "empty") { setCount(""); scheduleRender(); return; }
+  if (r === "bad") { setCount("正则有误", true); scheduleRender(); return; }
+  if (!F.starts.length) { setCount("无结果", true); scheduleRender(); return; }
+  if (move) gotoMatch(Math.max(0, lowerBound(F.starts, F.origin || 0)) % F.starts.length);
+  else {
+    const sel = t.ta.selectionStart;
+    const k = F.starts.indexOf(sel);
+    F.cur = k;
+    setCount(k >= 0 ? `${k + 1} / ${F.starts.length}` : `${F.starts.length} 处`);
+    scheduleRender();
+  }
+}
+function gotoMatch(k) {
+  const t = cur, ta = t.ta;
+  F.cur = k;
+  const s = F.starts[k], e = F.ends[k];
+  ta.setSelectionRange(s, e);
+  revealOffset(t, s, e);
+  setCount(`${k + 1} / ${F.starts.length}`);
+  scheduleRender(); updateStatus();
+}
+function revealOffset(t, s, e = s) {
+  const ta = t.ta, ln = lineOf(t, s), h = ta.clientHeight, w = ta.clientWidth;
+  const y = PT + ln * LH;
+  if (y < ta.scrollTop || y + LH > ta.scrollTop + h) ta.scrollTop = Math.max(0, y - h / 3);
+  const lsv = lineStarts(t)[ln];
+  const x1 = PL + textWidth(ta.value.slice(lsv, s)), x2 = PL + textWidth(ta.value.slice(lsv, Math.min(e, lsv + 2000)));
+  if (x1 < ta.scrollLeft + PL || x2 > ta.scrollLeft + w - 24) ta.scrollLeft = Math.max(0, x1 - w / 3);
+}
+function findNext(back = false) {
+  if (!F.open && !fIn.value) { openFind(); return; }
+  const t = cur;
+  if (!t) return;
+  if (!F.starts.length || F.tabId !== t.id) {
+    const r = computeMatches();
+    if (r === "bad") { setCount("正则有误", true); flash("正则表达式有误"); return; }
+  }
+  if (!F.starts.length) { flash(`未找到「${fIn.value}」`); setCount("无结果", true); return; }
+  remember();
+  const s = t.ta.selectionStart, e = t.ta.selectionEnd;
+  let k;
+  if (!back) { k = lowerBound(F.starts, s === e ? s : s + 1); if (k >= F.starts.length) { k = 0; flash("已到达文件末尾，从开头继续"); } }
+  else { k = lowerBound(F.starts, s) - 1; if (k < 0) { k = F.starts.length - 1; flash("已到达文件开头，从末尾继续"); } }
+  gotoMatch(k);
+}
+function remember() {
+  const v = fIn.value;
+  if (!v) return;
+  F.history = [v, ...F.history.filter(x => x !== v)].slice(0, 30); F.hpos = -1;
+}
+function expandRepl(m, repl) {
+  if (!F.regex) return repl;
+  return repl.replace(/\$(\$|&|\d{1,2})|\\([nt\\])/g, (all, d, bs) => {
+    if (bs) return bs === "n" ? "\n" : bs === "t" ? "\t" : "\\";
+    if (d === "$") return "$";
+    if (d === "&") return m[0];
+    const n = +d; return n < m.length ? (m[n] ?? "") : all;
+  });
+}
+function replaceOne() {
+  const t = cur;
+  if (!t || !fIn.value) return;
+  if (F.tabId !== t.id || !F.starts.length) computeMatches();
+  const s = t.ta.selectionStart, e = t.ta.selectionEnd;
+  const k = F.starts.findIndex((x, i) => x === s && F.ends[i] === e);
+  if (k < 0) { findNext(); return; }
+  let rx; try { rx = buildRegex("y"); } catch (err) { return; }
+  rx.lastIndex = s;
+  const m = rx.exec(t.ta.value);
+  if (!m) { findNext(); return; }
+  const rep = expandRepl(m, rIn.value);
+  replaceRange(t.ta, s, e, rep);
+  t.ta.setSelectionRange(s + rep.length, s + rep.length);
+  computeMatches();
+  F.origin = s + rep.length;
+  rIn.focus();
+  if (F.starts.length) { let nk = lowerBound(F.starts, s + rep.length); gotoMatch(nk % F.starts.length); }
+  else { setCount("无结果", true); scheduleRender(); }
+  flash("已替换 1 处");
+}
+function replaceAll() {
+  const t = cur;
+  if (!t || !fIn.value) return;
+  let rx; try { rx = buildRegex(); } catch (e) { setCount("正则有误", true); return; }
+  const ta = t.ta;
+  let a = 0, b = ta.value.length;
+  if (F.insel && ta.selectionEnd > ta.selectionStart) { a = ta.selectionStart; b = ta.selectionEnd; }
+  const src = ta.value.slice(a, b);
+  let n = 0;
+  const out = src.replace(rx, (...args) => {
+    const hasGroups = typeof args[args.length - 1] === "object";
+    const m = args.slice(0, hasGroups ? -3 : -2);
+    if (!m[0]) return m[0];
+    n++;
+    return expandRepl(m, rIn.value);
+  });
+  if (n) replaceRange(ta, a, b, out, F.insel && a !== 0);
+  rIn.focus();
+  computeMatches(); scheduleRender();
+  setCount(n ? `已替换 ${n} 处` : "无结果", !n);
+  flash(n ? `已替换 ${n} 处` : `未找到「${fIn.value}」`);
+}
+function bindToggle(id, key) {
+  const b = $(id);
+  b.classList.toggle("on", F[key]);
+  b.addEventListener("click", () => { F[key] = !F[key]; b.classList.toggle("on", F[key]); if (key !== "insel") { F.origin = cur ? cur.ta.selectionStart : 0; findLive(true); } });
+}
+function initFind() {
+  $("#fExpand").innerHTML = icon("right");
+  $("#fPrev").innerHTML = icon("up"); $("#fNext").innerHTML = icon("down"); $("#fClose").innerHTML = icon("close");
+  $("#fExpand").onclick = () => setReplace(!fb.classList.contains("repl"));
+  $("#fPrev").onclick = () => findNext(true); $("#fNext").onclick = () => findNext(false); $("#fClose").onclick = closeFind;
+  $("#rOne").onclick = replaceOne; $("#rAll").onclick = replaceAll;
+  bindToggle("#fCase", "case"); bindToggle("#fWord", "word"); bindToggle("#fRegex", "regex"); bindToggle("#fInSel", "insel");
+  fIn.addEventListener("input", () => { F.origin = cur ? Math.min(cur.ta.selectionStart, F.origin ?? 0) : 0; F.origin = cur ? (F.cur >= 0 ? F.starts[F.cur] : cur.ta.selectionStart) : 0; findLiveSoon(); });
+  for (const el of [fIn, rIn]) el.addEventListener("keydown", e => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter") { e.preventDefault(); if (el === rIn && !e.shiftKey) replaceOne(); else findNext(e.shiftKey); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeFind(); }
+    else if (el === fIn && (e.key === "ArrowUp" || e.key === "ArrowDown") && F.history.length) {
+      e.preventDefault();
+      F.hpos = Math.max(-1, Math.min(F.history.length - 1, F.hpos + (e.key === "ArrowUp" ? 1 : -1)));
+      fIn.value = F.hpos >= 0 ? F.history[F.hpos] : ""; findLiveSoon();
+    }
+  });
+}
+const gb = $("#gotobar"), gIn = $("#gInput");
+function openGoto() {
+  const t = cur;
+  if (!t) return;
+  const ln = lineOf(t, t.ta.selectionStart);
+  $("#gHint").textContent = `当前第 ${ln + 1} 行，共 ${lineStarts(t).length} 行`;
+  gIn.value = ln + 1;
+  gb.classList.add("show"); gIn.focus(); gIn.select();
+}
+function closeGoto(focus = true) { gb.classList.remove("show"); if (focus && cur) cur.ta.focus({ preventScroll: true }); }
+gIn.addEventListener("keydown", e => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    const n = parseInt(gIn.value, 10);
+    if (!(n > 0)) return;
+    closeGoto(false);
+    gotoLine(cur, n);
+  } else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeGoto(); }
+});
+gIn.addEventListener("blur", () => setTimeout(() => closeGoto(false), 120));
+function gotoLine(t, n) {
+  const ls = lineStarts(t), ln = Math.max(1, Math.min(ls.length, n)) - 1;
+  t.ta.focus({ preventScroll: true });
+  t.ta.setSelectionRange(ls[ln], ls[ln]);
+  t.ta.scrollTop = Math.max(0, PT + ln * LH - t.ta.clientHeight / 3);
+  t.ta.scrollLeft = 0;
+  updateStatus(); scheduleRender();
+}
+
+/* ======================================================================
+ * 文件对比视图
+ * ==================================================================== */
+const D = { open: false, sides: [null, null], files: [], rows: null, blocks: [], cur: -1, ws: false, ic: false, ops: [], lines: [[], []], spanCache: new Map(), gw: 50 };
+const panes = [$("#dpane0"), $("#dpane1")];
+const srcTab = t => t ? { kind: "tab", id: t.id } : null;
+function srcResolve(src) {
+  if (!src) return null;
+  if (src.kind === "tab") { const t = tabs.find(x => x.id === src.id); return t ? { name: tabName(t), text: t.ta.value, encoding: t.encoding, eol: t.eol, tab: t } : null; }
+  return src;
+}
+function initDiff() {
+  const bar = $("#dbar");
+  const btn = (ic, tip, fn) => { const b = document.createElement("button"); b.className = "ib"; b.innerHTML = icon(ic); b.dataset.tip = tip; b.onclick = fn; bar.append(b); return b; };
+  const sep = () => bar.insertAdjacentHTML("beforeend", '<span class="vsep"></span>');
+  btn("back", "返回编辑器 (Esc)", closeDiff);
+  bar.insertAdjacentHTML("beforeend", '<span class="ttl">文件对比</span>');
+  btn("refresh", "重新比较 (F5)", compare);
+  btn("swap", "交换左右", () => { D.sides.reverse(); fillSelects(); compare(); });
+  sep();
+  btn("up", "上一处差异 (Shift+F8)", () => stepBlock(-1));
+  btn("down", "下一处差异 (F8)", () => stepBlock(1));
+  sep();
+  for (const [key, label] of [["ws", "忽略空白"], ["ic", "忽略大小写"]]) {
+    const b = document.createElement("button"); b.className = "tg"; b.textContent = label;
+    b.onclick = () => { D[key] = !D[key]; b.classList.toggle("on", D[key]); compare(); };
+    bar.append(b);
+  }
+  sep();
+  btn("export", "导出差异（unified diff）", exportDiff);
+  bar.insertAdjacentHTML("beforeend", '<span id="dsum"></span>');
+  document.querySelectorAll(".dhead .ib").forEach(b => { b.innerHTML = icon("open"); b.onclick = () => openDialog(+b.dataset.side); });
+  [0, 1].forEach(i => $("#dsel" + i).addEventListener("change", e => {
+    const v = e.target.value;
+    D.sides[i] = v.startsWith("t:") ? { kind: "tab", id: v.slice(2) } : v.startsWith("f:") ? D.files[+v.slice(2)] : null;
+    compare();
+  }));
+  panes.forEach((p, i) => {
+    p.addEventListener("scroll", () => {
+      const o = panes[1 - i];
+      if (o.scrollTop !== p.scrollTop) o.scrollTop = p.scrollTop;
+      if (o.scrollLeft !== p.scrollLeft) o.scrollLeft = p.scrollLeft;
+      scheduleDiffRender();
+    });
+    p.addEventListener("click", e => { const r = e.target.closest(".dr"); if (r) { const b = D.rows.B[+r.dataset.r]; if (b >= 0) { D.cur = b; renderDiff(); updateSummary(); } } });
+    p.addEventListener("dblclick", e => {
+      const r = e.target.closest(".dr"); if (!r) return;
+      const src = srcResolve(D.sides[i]); const ln = (i ? D.rows.R : D.rows.L)[+r.dataset.r];
+      if (src && src.tab && ln >= 0) { closeDiff(); selectTab(src.tab); gotoLine(src.tab, ln + 1); }
+      else if (src && ln >= 0) flash("这一侧来自文件，请先在编辑器中打开该文件");
+    });
+  });
+  const map = $("#dmap");
+  const mapJump = e => { if (!D.rows) return; const r = map.getBoundingClientRect(); const f = (e.clientY - r.top) / r.height; panes[0].scrollTop = f * D.rows.n * LH - panes[0].clientHeight / 2; };
+  map.addEventListener("mousedown", e => { mapJump(e); const mv = ev => mapJump(ev); const up = () => { removeEventListener("mousemove", mv); removeEventListener("mouseup", up); }; addEventListener("mousemove", mv); addEventListener("mouseup", up); });
+  new ResizeObserver(() => { if (D.open) { renderDiff(); } }).observe($(".dbody"));
+}
+function fillSelects() {
+  [0, 1].forEach(i => {
+    const sel = $("#dsel" + i), s = D.sides[i];
+    let html = `<option value="">（选择要对比的标签或文件）</option><optgroup label="打开的标签">`;
+    for (const t of tabs) html += `<option value="t:${t.id}">${esc(tabName(t))}${t.mod ? " ●" : ""}</option>`;
+    html += `</optgroup>`;
+    if (D.files.length) { html += `<optgroup label="文件">`; D.files.forEach((f, k) => { html += `<option value="f:${k}">${esc(f.name)}</option>`; }); html += `</optgroup>`; }
+    sel.innerHTML = html;
+    sel.value = !s ? "" : s.kind === "tab" ? "t:" + s.id : "f:" + D.files.indexOf(s);
+  });
+}
+function openDiff(left, right) {
+  D.sides = [left || null, right || null];
+  D.open = true;
+  $("#diff").classList.add("show");
+  closeFind(); closeGoto(false);
+  fillSelects();
+  compare();
+}
+function openDiffDialog() {
+  const others = tabs.filter(t => t !== cur && (t.name || t.ta.value));
+  const left = cur && (cur.name || cur.ta.value) ? srcTab(cur) : null;
+  openDiff(left, others.length ? srcTab(others[others.length - 1]) : null);
+}
+function diffWithSaved() {
+  const t = cur;
+  if (!t) return;
+  openDiff({ kind: "text", name: tabName(t) + "（保存的版本）", text: t.saved, encoding: t.encoding, eol: t.eol }, srcTab(t));
+}
+function closeDiff() { D.open = false; $("#diff").classList.remove("show"); if (cur) { cur.ta.focus({ preventScroll: true }); scheduleRender(); } }
+async function loadDiffSide(i, f) {
+  const bytes = await readFile(f);
+  const d = decodeForEditor(bytes);
+  const src = { kind: "file", name: f.name, text: d.text, encoding: d.key, eol: d.eol };
+  D.files.push(src); D.sides[i] = src;
+  fillSelects(); compare();
+}
+function compare() {
+  const L = srcResolve(D.sides[0]), R = srcResolve(D.sides[1]);
+  [L, R].forEach((s, i) => { $("#dinfo" + i).textContent = s ? `${ENC[s.encoding]?.name || ""} · ${EOL_NAMES[s.eol] || ""} · ${splitLines(s.text).length} 行` : ""; });
+  D.spanCache.clear();
+  if (!L || !R) {
+    D.rows = null; D.blocks = []; D.cur = -1; D.ops = [];
+    $("#dempty").textContent = "在上方选择两侧要对比的标签，或点击文件夹图标打开文件。\n也可以直接把 2 个文件拖到这里。";
+    $("#dempty").style.whiteSpace = "pre-line";
+    $("#dsum").textContent = "";
+    renderDiff(); return;
+  }
+  $("#dempty").textContent = "";
+  const a = splitLines(L.text), b = splitLines(R.text);
+  D.lines = [a, b];
+  const norm = s => { if (D.ws) s = s.replace(/[\s\u3000]+/g, ""); if (D.ic) s = s.toLowerCase(); return s; };
+  const ids = new Map();
+  const key = s => { const k = norm(s); let v = ids.get(k); if (v === undefined) { v = ids.size; ids.set(k, v); } return v; };
+  const ka = Int32Array.from(a, key), kb = Int32Array.from(b, key);
+  const t0 = performance.now();
+  const ops = diffOpcodes(ka, kb);
+  D.ops = ops;
+  const rl = [], rr = [], rk = [];
+  for (const [tag, i1, i2, j1, j2] of ops) {
+    if (tag === "equal") for (let k = 0; k < i2 - i1; k++) { rl.push(i1 + k); rr.push(j1 + k); rk.push(0); }
+    else if (tag === "delete") for (let k = i1; k < i2; k++) { rl.push(k); rr.push(-1); rk.push(2); }
+    else if (tag === "insert") for (let k = j1; k < j2; k++) { rl.push(-1); rr.push(k); rk.push(3); }
+    else {
+      const pairs = alignBlock(a.slice(i1, i2).map(norm), b.slice(j1, j2).map(norm));
+      for (const [x, y] of pairs) { rl.push(x >= 0 ? i1 + x : -1); rr.push(y >= 0 ? j1 + y : -1); rk.push(x >= 0 && y >= 0 ? 1 : x >= 0 ? 2 : 3); }
+    }
+  }
+  const n = rk.length, B = new Int32Array(n).fill(-1), blocks = [];
+  for (let r = 0; r < n;) {
+    if (!rk[r]) { r++; continue; }
+    let e = r + 1; while (e < n && rk[e] === rk[r]) e++;
+    for (let k = r; k < e; k++) B[k] = blocks.length;
+    blocks.push([r, e, rk[r]]);
+    r = e;
+  }
+  D.rows = { L: rl, R: rr, K: rk, B, n };
+  D.blocks = blocks;
+  D.cur = blocks.length ? 0 : -1;
+  const vis = s => { let w = 0; for (let i = 0; i < s.length && i < 5000; i++) { const c = s.charCodeAt(i); w += c === 9 ? S.tabWidth : (c >= 0x1100 && (c <= 0x115F || (c >= 0x2E80 && c <= 0xA4CF) || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFF60) || (c >= 0xFFE0 && c <= 0xFFE6))) ? 2 : 1; } return w; };
+  let maxc = 0;
+  for (const s of a) { if (s.length * 2 > maxc) maxc = Math.max(maxc, vis(s)); }
+  for (const s of b) { if (s.length * 2 > maxc) maxc = Math.max(maxc, vis(s)); }
+  D.maxc = maxc;
+  D.gw = Math.ceil(chW * Math.max(3, String(Math.max(a.length, b.length)).length) + 22);
+  updateSummary(performance.now() - t0);
+  renderDiff();
+  if (D.cur >= 0) gotoBlock(0);
+}
+function updateSummary() {
+  const s = $("#dsum");
+  if (!D.rows) { s.textContent = ""; return; }
+  if (!D.blocks.length) { s.textContent = "两侧内容相同" + (D.ws || D.ic ? "（已忽略" + [D.ws && "空白", D.ic && "大小写"].filter(Boolean).join("、") + "）" : ""); return; }
+  const c = [0, 0, 0, 0];
+  for (const b of D.blocks) c[b[2]]++;
+  const kind = ["", "修改", "仅左侧", "仅右侧"];
+  s.textContent = `共 ${D.blocks.length} 处差异（修改 ${c[1]}，仅左侧 ${c[2]}，仅右侧 ${c[3]}）` + (D.cur >= 0 ? ` · 第 ${D.cur + 1} 处（${kind[D.blocks[D.cur][2]]}）` : "");
+}
+let diffRaf = 0;
+function scheduleDiffRender() { if (!diffRaf) diffRaf = requestAnimationFrame(renderDiff); }
+function renderDiff() {
+  diffRaf = 0;
+  const R = D.rows;
+  panes.forEach((p, side) => {
+    const sp = p.firstElementChild;
+    if (!R) { sp.innerHTML = ""; sp.style.height = "0px"; return; }
+    const width = Math.max(Math.ceil(D.gw + 16 + D.maxc * chW + 40), p.clientWidth);
+    sp.style.height = R.n * LH + "px"; sp.style.width = width + "px";
+    p.style.setProperty("--dgw", D.gw + "px");
+    const st = p.scrollTop, h = p.clientHeight;
+    const first = Math.max(0, Math.floor(st / LH) - 2), last = Math.min(R.n - 1, Math.ceil((st + h) / LH) + 2);
+    const lines = D.lines[side], idx = side ? R.R : R.L;
+    const curB = D.cur >= 0 ? D.blocks[D.cur] : null;
+    let html = "";
+    for (let r = first; r <= last; r++) {
+      const ln = idx[r], k = R.K[r];
+      let cls = ln < 0 ? (k ? "k4" : "") : k ? "k" + k : "";
+      if (curB && r >= curB[0] && r < curB[1]) cls += " cur";
+      let content = "";
+      if (ln >= 0) {
+        const s = lines[ln];
+        if (k === 1) {
+          let sp2 = D.spanCache.get(r);
+          if (sp2 === undefined) { sp2 = charSpans(lines === D.lines[0] ? s : D.lines[0][R.L[r]], side ? s : D.lines[1][R.R[r]]); D.spanCache.set(r, sp2); }
+          const spans = sp2 ? sp2[side] : null;
+          if (spans && spans.length) { let pos = 0; for (const [x, y] of spans) { content += esc(s.slice(pos, x)) + "<mark>" + esc(s.slice(x, y)) + "</mark>"; pos = y; } content += esc(s.slice(pos)); }
+          else content = esc(s);
+        } else content = esc(s.length > 20000 ? s.slice(0, 20000) + " …" : s);
+      }
+      html += `<div class="dr ${cls}" data-r="${r}" style="top:${r * LH}px;width:${width}px"><span class="dn">${ln >= 0 ? ln + 1 : ""}</span><span class="dt">${content || " "}</span></div>`;
+    }
+    sp.innerHTML = html;
+  });
+  drawMap();
+}
+function drawMap() {
+  const c = $("#dmap");
+  if (!c || !D.open) return;
+  const dpr = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+  const g = c.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  if (!D.rows || !D.rows.n) return;
+  const cs = getComputedStyle(document.documentElement), col = [null, cs.getPropertyValue("--m-rep"), cs.getPropertyValue("--m-del"), cs.getPropertyValue("--m-ins")];
+  const n = D.rows.n;
+  for (const [s, e, k] of D.blocks) { g.fillStyle = col[k]; const y = s / n * h; g.fillRect(3, y, w - 6, Math.max(2, (e - s) / n * h)); }
+  const p = panes[0], f = p.scrollTop / (n * LH), l = (p.scrollTop + p.clientHeight) / (n * LH);
+  g.strokeStyle = cs.getPropertyValue("--dim"); g.lineWidth = 1;
+  g.strokeRect(1.5, f * h + .5, w - 3, Math.max(4, (l - f) * h) - 1);
+}
+function gotoBlock(k) {
+  if (!D.blocks.length) return;
+  D.cur = (k + D.blocks.length) % D.blocks.length;
+  const [s] = D.blocks[D.cur];
+  const p = panes[0], y = s * LH;
+  if (y < p.scrollTop + LH || y > p.scrollTop + p.clientHeight - 2 * LH) p.scrollTop = Math.max(0, y - p.clientHeight / 3);
+  updateSummary(); renderDiff();
+}
+function stepBlock(step) {
+  if (!D.blocks.length) { flash("没有差异"); return; }
+  gotoBlock(D.cur + step);
+}
+function exportDiff() {
+  const L = srcResolve(D.sides[0]), R = srcResolve(D.sides[1]);
+  if (!L || !R || !D.rows) { flash("请先选择两侧的内容"); return; }
+  if (!D.blocks.length) { flash("两侧内容相同，没有可导出的差异"); return; }
+  const a = D.lines[0], b = D.lines[1], n = 3;
+  const codes2 = D.ops.map(o => o.slice());
+  if (codes2[0][0] === "equal") { const c = codes2[0]; c[1] = Math.max(c[1], c[2] - n); c[3] = Math.max(c[3], c[4] - n); }
+  const lc = codes2[codes2.length - 1];
+  if (lc[0] === "equal") { lc[2] = Math.min(lc[2], lc[1] + n); lc[4] = Math.min(lc[4], lc[3] + n); }
+  const groups = []; let g = [];
+  for (let [tag, i1, i2, j1, j2] of codes2) {
+    if (tag === "equal" && i2 - i1 > 2 * n) { g.push([tag, i1, Math.min(i2, i1 + n), j1, Math.min(j2, j1 + n)]); groups.push(g); g = []; i1 = Math.max(i1, i2 - n); j1 = Math.max(j1, j2 - n); }
+    g.push([tag, i1, i2, j1, j2]);
+  }
+  if (g.length && !(g.length === 1 && g[0][0] === "equal")) groups.push(g);
+  const rng = (s, e) => { let st = s + 1; const len = e - s; if (len === 1) return `${st}`; if (!len) st--; return `${st},${len}`; };
+  let out = `--- ${L.name}\n+++ ${R.name}\n`;
+  for (const gr of groups) {
+    const f = gr[0], l = gr[gr.length - 1];
+    out += `@@ -${rng(f[1], l[2])} +${rng(f[3], l[4])} @@\n`;
+    for (const [tag, i1, i2, j1, j2] of gr) {
+      if (tag === "equal") { for (let i = i1; i < i2; i++) out += " " + a[i] + "\n"; continue; }
+      if (tag === "replace" || tag === "delete") for (let i = i1; i < i2; i++) out += "-" + a[i] + "\n";
+      if (tag === "replace" || tag === "insert") for (let j = j1; j < j2; j++) out += "+" + b[j] + "\n";
+    }
+  }
+  const base = s => s.replace(/\.[^.]*$/, "").replace(/[\\/:*?"<>|（）()]/g, "_");
+  saveBlob(`${base(L.name)}_vs_${base(R.name)}.diff.txt`, new TextEncoder().encode(out)).then(r => { if (r) flash("已导出 " + r); });
+}
+
+/* ======================================================================
+ * 菜单、工具栏、快捷键
+ * ==================================================================== */
+function transform(fn) {
+  const t = cur, ta = t.ta, s = ta.selectionStart, e = ta.selectionEnd;
+  if (s === e) { flash("请先选中要转换的文字"); return; }
+  const old = ta.value.slice(s, e), nw = fn(old);
+  if (nw !== old) replaceRange(ta, s, e, nw, true);
+}
+const toHankaku = s => s.replace(/[\uFF01-\uFF5E]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\u3000/g, " ");
+const toZenkaku = s => s.replace(/[\x21-\x7E]/g, c => String.fromCharCode(c.charCodeAt(0) + 0xFEE0)).replace(/ /g, "\u3000");
+function trimTrailing() {
+  const t = cur, v = t.ta.value;
+  let n = 0;
+  const nv = v.replace(/[ \t\u3000]+$/gm, () => { n++; return ""; });
+  if (n) replaceRange(t.ta, 0, v.length, nv);
+  flash(`已删除 ${n} 行的行尾空白`);
+}
+function editCmd(cmd) { if (!cur) return; cur.ta.focus({ preventScroll: true }); try { document.execCommand(cmd); } catch (e) { /* ignore */ } }
+function zoom(step) { S.fontSize = step === 0 ? 14 : Math.max(8, Math.min(40, S.fontSize + step)); saveSettings(); applyFont(); }
+function setEncoding(k) { if (cur && cur.encoding !== k) { cur.encoding = k; cur.saved = cur.saved === cur.ta.value ? cur.saved + "\u0000" : cur.saved; refreshTab(cur); updateStatus(); flash(`保存时将使用 ${ENC[k].name} 编码`); } }
+function setEol(v) { if (cur && cur.eol !== v) { cur.eol = v; cur.saved = cur.saved === cur.ta.value ? cur.saved + "\u0000" : cur.saved; refreshTab(cur); updateStatus(); flash(`保存时换行符将统一为 ${EOL_NAMES[v]}`); } }
+const encItems = (fn, checkedKey) => ENC_ORDER.map(k => ({ label: ENC[k].name, checked: k === checkedKey, action: () => fn(k) }));
+const eolItems = () => [["\r\n", "CRLF (Windows)"], ["\n", "LF (Unix / macOS)"], ["\r", "CR (旧 Mac)"]].map(([v, l]) => ({ label: l, checked: cur && cur.eol === v, action: () => setEol(v) }));
+const MENUS = {
+  "文件": () => [
+    { label: "新建", accel: "Alt+N", action: () => newTab() },
+    { label: "打开...", accel: "Ctrl+O", action: () => openDialog() },
+    "-",
+    { label: "保存", accel: "Ctrl+S", action: () => saveTab() },
+    { label: "另存为...", accel: "Ctrl+Shift+S", action: () => saveTab(cur, true) },
+    { label: "全部保存", action: saveAll },
+    "-",
+    { label: "用指定编码重新打开...", disabled: !cur || !cur.bytes, action: () => showMenu($("#menus .mb"), [{ header: "用指定编码重新打开" }, ...encItems(reopenWith, cur.encoding)]) },
+    { label: "保存时的编码...", action: () => showMenu($("#menus .mb"), [{ header: "保存时的编码" }, ...encItems(setEncoding, cur.encoding)]) },
+    { label: "换行符...", action: () => showMenu($("#menus .mb"), [{ header: "换行符" }, ...eolItems()]) },
+    "-",
+    { label: "关闭标签", accel: "Alt+W", action: () => closeTab(cur) },
+  ],
+  "编辑": () => [
+    { label: "撤销", accel: "Ctrl+Z", action: () => editCmd("undo") },
+    { label: "重做", accel: "Ctrl+Y", action: () => editCmd("redo") },
+    "-",
+    { label: "全选", accel: "Ctrl+A", action: () => { cur.ta.focus(); cur.ta.select(); } },
+    { label: "插入日期", action: () => insertText(cur.ta, new Date().toLocaleDateString("sv-SE")) },
+    { label: "插入时间", action: () => insertText(cur.ta, new Date().toTimeString().slice(0, 8)) },
+    "-",
+    { header: "转换选中的文字" },
+    { label: "转为大写", action: () => transform(s => s.toUpperCase()) },
+    { label: "转为小写", action: () => transform(s => s.toLowerCase()) },
+    { label: "全角英数 → 半角", action: () => transform(toHankaku) },
+    { label: "半角英数 → 全角", action: () => transform(toZenkaku) },
+    { label: "制表符 → 空格", action: () => transform(s => s.split("\n").map(l => { let o = "", c = 0; for (const ch of l) { if (ch === "\t") { const k = S.tabWidth - (c % S.tabWidth); o += " ".repeat(k); c += k; } else { o += ch; c++; } } return o; }).join("\n")) },
+    "-",
+    { label: "删除行尾空白", action: trimTrailing },
+  ],
+  "查找": () => [
+    { label: "查找...", accel: "Ctrl+F", action: () => openFind() },
+    { label: "查找下一个", accel: "F3", action: () => findNext() },
+    { label: "查找上一个", accel: "Shift+F3", action: () => findNext(true) },
+    { label: "替换...", accel: "Ctrl+H", action: () => openFind(true) },
+    "-",
+    { label: "跳转到行...", accel: "Ctrl+G", action: openGoto },
+  ],
+  "视图": () => [
+    { label: "深色主题", checked: S.theme === "dark", action: () => setTheme("dark") },
+    { label: "浅色主题", checked: S.theme === "light", action: () => setTheme("light") },
+    "-",
+    { label: "显示行号", checked: S.lineNumbers, action: () => toggleView("lineNumbers") },
+    { label: "高亮当前行", checked: S.curLine, action: () => toggleView("curLine") },
+    { label: "标出全角空格", checked: S.zenkaku, action: () => toggleView("zenkaku") },
+    "-",
+    { label: "放大", accel: "Ctrl+=", action: () => zoom(1) },
+    { label: "缩小", accel: "Ctrl+-", action: () => zoom(-1) },
+    { label: "恢复默认大小", accel: "Ctrl+0", action: () => zoom(0) },
+    "-",
+    { header: "制表符宽度" },
+    ...[2, 4, 8].map(n => ({ label: `${n} 个字符`, checked: S.tabWidth === n, action: () => { S.tabWidth = n; saveSettings(); applyFont(); } })),
+  ],
+  "对比": () => [
+    { label: "文件对比...", accel: "Ctrl+Shift+D", action: openDiffDialog },
+    { label: "与保存的版本对比", disabled: !cur || !cur.mod, action: diffWithSaved },
+    "-",
+    { header: "当前标签与其他标签对比" },
+    ...(tabs.length > 1 ? tabs.filter(t => t !== cur).map(t => ({ label: tabName(t), action: () => openDiff(srcTab(cur), srcTab(t)) })) : [{ label: "（没有其他标签）", disabled: true }]),
+  ],
+  "帮助": () => [
+    { label: "快捷键一览", action: showKeys },
+    { label: "关于 Hana Editor", action: showAbout },
+  ],
+};
+function setTheme(name) { S.theme = name; saveSettings(); applyTheme(); }
+function toggleView(k) { S[k] = !S[k]; saveSettings(); scheduleRender(); }
+const KEYS = [
+  ["文件", [["Alt+N", "新建"], ["Ctrl+O", "打开"], ["Ctrl+S", "保存"], ["Ctrl+Shift+S", "另存为"], ["Alt+W", "关闭标签"], ["Alt+PgDn / Alt+PgUp", "切换标签"]]],
+  ["编辑", [["Ctrl+Z / Ctrl+Y", "撤销 / 重做"], ["Ctrl+A", "全选"], ["Tab", "插入制表符"], ["Enter", "换行并保持缩进"]]],
+  ["查找", [["Ctrl+F", "查找（输入时即时高亮）"], ["Enter / Shift+Enter", "下一个 / 上一个"], ["F3 / Shift+F3", "下一个 / 上一个"], ["Ctrl+H", "替换"], ["Ctrl+G", "跳转到行"], ["Esc", "关闭查找栏"]]],
+  ["视图", [["Ctrl+= / Ctrl+-", "放大 / 缩小"], ["Ctrl+0", "恢复字体大小"]]],
+  ["对比", [["Ctrl+Shift+D", "文件对比"], ["F5", "重新比较"], ["F8 / Shift+F8", "下一处 / 上一处差异"], ["Esc", "返回编辑器"]]],
+];
+function showKeys() {
+  let html = '<div class="keys">';
+  for (const [g, items] of KEYS) { html += `<h4>${g}</h4>`; for (const [k, d] of items) html += `<span><kbd>${esc(k)}</kbd></span><span>${esc(d)}</span>`; }
+  dialog({ title: "快捷键一览", html: html + "</div>" });
+}
+function showAbout() {
+  dialog({ title: "关于 Hana Editor", body: "Hana Editor 网页版\n\n· 自动识别 UTF-8 / Shift_JIS / EUC-JP / JIS / GB18030 / Big5 / UTF-16 编码，并可用这些编码保存\n· 多标签、即时查找替换（支持正则）、行号、全角空格标记\n· 左右并排的文件对比，行内差异高亮，可导出 unified diff\n· 深色 / 浅色主题；未保存的标签会保存在本浏览器中，刷新后自动恢复\n\n文件只在你的浏览器里处理，不会上传。" });
+}
+function initChrome() {
+  const menus = $("#menus");
+  for (const name of Object.keys(MENUS)) {
+    const b = document.createElement("button");
+    b.className = "mb" + (name === "帮助" ? " hide-sm" : "");
+    b.textContent = name;
+    b.addEventListener("click", () => { if (b.classList.contains("open")) closeMenu(); else showMenu(b, MENUS[name](), { mark: true }); });
+    b.addEventListener("mouseenter", () => { if (menuAnchor && menuAnchor !== b && menuAnchor.classList.contains("mb")) showMenu(b, MENUS[name](), { mark: true }); });
+    menus.append(b);
+  }
+  const tools = $("#tools");
+  const T = [["new", "新建 (Alt+N)", () => newTab()], ["open", "打开 (Ctrl+O)", () => openDialog()], ["save", "保存 (Ctrl+S)", () => saveTab()], "|",
+    ["undo", "撤销 (Ctrl+Z)", () => editCmd("undo"), 1], ["redo", "重做 (Ctrl+Y)", () => editCmd("redo"), 1], "|1",
+    ["find", "查找 (Ctrl+F)", () => openFind()], ["replace", "替换 (Ctrl+H)", () => openFind(true), 1], ["goto", "跳转到行 (Ctrl+G)", openGoto, 1], "|",
+    ["diff", "文件对比 (Ctrl+Shift+D)", openDiffDialog], ["moon", "切换深色 / 浅色主题", () => setTheme(S.theme === "dark" ? "light" : "dark")]];
+  for (const it of T) {
+    if (typeof it === "string") { tools.insertAdjacentHTML("beforeend", `<span class="vsep${it === "|1" ? " hide-sm" : ""}"></span>`); continue; }
+    const b = document.createElement("button");
+    b.className = "ib" + (it[3] ? " hide-sm" : "");
+    b.innerHTML = icon(it[0]); b.dataset.tip = it[1]; b.onclick = it[2];
+    if (it[0] === "moon") b.id = "tb-theme";
+    tools.append(b);
+  }
+  const add = document.createElement("button");
+  add.className = "tab-add"; add.innerHTML = icon("plus"); add.dataset.tip = "新建标签 (Alt+N)";
+  add.onclick = () => newTab();
+  $("#tabs").append(add);
+  document.querySelector('[data-act="open"]').innerHTML = icon("open") + "打开文件";
+  document.querySelector('[data-act="open"]').onclick = () => openDialog();
+  document.querySelector('[data-act="diff"]').innerHTML = icon("diff") + "文件对比";
+  document.querySelector('[data-act="diff"]').onclick = openDiffDialog;
+  $("#stPos").onclick = openGoto;
+  $("#stZoom").onclick = () => zoom(0);
+  $("#stEnc").onclick = e => showMenu(e.currentTarget, [{ header: "保存时的编码" }, ...encItems(setEncoding, cur.encoding), "-", { label: "用指定编码重新打开...", disabled: !cur.bytes, action: () => showMenu($("#stEnc"), [{ header: "用指定编码重新打开" }, ...encItems(reopenWith, cur.encoding)], { up: true }) }], { up: true });
+  $("#stEol").onclick = e => showMenu(e.currentTarget, [{ header: "换行符" }, ...eolItems()], { up: true });
+}
+
+window.addEventListener("keydown", e => {
+  if (veil.classList.contains("show")) return;
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key, c = e.ctrlKey || e.metaKey;
+  let handled = true;
+  if (D.open && !c && !e.altKey && (k === "F5")) compare();
+  else if (D.open && k === "F8") stepBlock(e.shiftKey ? -1 : 1);
+  else if (D.open && e.altKey && (k === "ArrowDown" || k === "ArrowUp")) stepBlock(k === "ArrowDown" ? 1 : -1);
+  else if (D.open && k === "Escape" && !document.activeElement.closest("select")) closeDiff();
+  else if (c && !e.altKey && k === "o") openDialog();
+  else if (c && !e.altKey && k === "s") saveTab(cur, e.shiftKey);
+  else if (c && e.shiftKey && k === "d") { if (D.open) closeDiff(); else openDiffDialog(); }
+  else if (D.open) handled = false;
+  else if (c && !e.shiftKey && k === "f") openFind();
+  else if (c && !e.shiftKey && (k === "h" || k === "r")) openFind(true);
+  else if (c && !e.shiftKey && (k === "g" || k === "j")) openGoto();
+  else if (k === "F3") findNext(e.shiftKey);
+  else if (c && (k === "=" || k === "+" || k === ";")) zoom(1);
+  else if (c && k === "-") zoom(-1);
+  else if (c && k === "0") zoom(0);
+  else if (e.altKey && !c && k === "n") newTab();
+  else if (e.altKey && !c && k === "w") closeTab(cur);
+  else if (e.altKey && (k === "PageDown" || k === "PageUp")) cycleTab(k === "PageDown" ? 1 : -1);
+  else if (k === "Escape" && gb.classList.contains("show")) closeGoto();
+  else handled = false;
+  if (handled) { e.preventDefault(); e.stopPropagation(); }
+}, true);
+
+/* ---- 拖放 ---- */
+let dragDepth = 0;
+const hasFiles = e => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+window.addEventListener("dragenter", e => { if (hasFiles(e)) { e.preventDefault(); dragDepth++; $("#drop").classList.add("show"); } });
+window.addEventListener("dragover", e => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } });
+window.addEventListener("dragleave", e => { if (hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; $("#drop").classList.remove("show"); } });
+window.addEventListener("drop", async e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); dragDepth = 0; $("#drop").classList.remove("show");
+  const files = [...e.dataTransfer.files];
+  if (!files.length) return;
+  if (D.open) {
+    if (files.length >= 2) { await loadDiffSide(0, files[0]); await loadDiffSide(1, files[1]); }
+    else await loadDiffSide(e.clientX < innerWidth / 2 ? 0 : 1, files[0]);
+    return;
+  }
+  if (files.length === 2 && e.shiftKey) { D.sides = [null, null]; openDiff(); await loadDiffSide(0, files[0]); await loadDiffSide(1, files[1]); return; }
+  for (const f of files) await openFile(f);
+});
+window.addEventListener("beforeunload", () => persist());
+
+/* ======================================================================
+ * 启动
+ * ==================================================================== */
+initChrome();
+initFind();
+initDiff();
+document.querySelectorAll(".ib[data-tip], .tab-add").forEach(b => { if (!b.getAttribute("aria-label") && !b.textContent.trim()) b.setAttribute("aria-label", b.dataset.tip); });
+applyTheme();
+applyFont();
+(function restore() {
+  const sess = store.get("session", null);
+  if (sess && Array.isArray(sess.tabs) && sess.tabs.length) {
+    for (const d of sess.tabs) {
+      if (typeof d.text !== "string") continue;
+      newTab({ name: d.name, text: d.text, saved: d.saved == null ? d.text : d.saved, encoding: ENC[d.encoding] ? d.encoding : undefined, eol: EOL_NAMES[d.eol] ? d.eol : undefined, select: false });
+    }
+  }
+  if (!tabs.length) newTab({ select: false });
+  selectTab(tabs[Math.max(0, Math.min(tabs.length - 1, (sess && sess.active) || 0))]);
+})();
+new ResizeObserver(scheduleRender).observe(area);
+</script>
+</body>
+</html>

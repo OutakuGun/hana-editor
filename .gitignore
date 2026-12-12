@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+settings.json
+dist/
+installer/build/
+*.spec
+.claude/
