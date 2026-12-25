@@ -1,14 +1,17 @@
 # -*- coding: utf-8 -*-
 """左右并排的文件对比窗口。"""
+import bisect
 import difflib
 import os
 import re
 import tkinter as tk
+from array import array
+from collections import Counter
 from tkinter import ttk, filedialog, messagebox
 
 import dnd
 import textio
-from common import DIFF_MARK_KEY, split_lines, ypixels
+from common import DIFF_MARK_KEY, split_lines, split_long_lines, tk_len
 from ui import FlatButton, GradientLine, dark_entry
 
 PADY = 2
@@ -18,29 +21,41 @@ KIND_NAME = {"replace": "修改", "delete": "仅左侧", "insert": "仅右侧"}
 class Source:
     """对比的一侧：磁盘上的文件，或编辑器里尚未保存的内容。"""
 
-    def __init__(self, path=None, getter=None, label=None):
+    def __init__(self, path=None, getter=None, label=None, encoding=None, format=None):
         self.path = os.path.abspath(path) if path else None
         self.getter = getter
         self.label = label or self.path or ""
+        self.encoding = encoding    # 读取文件时指定的编码；None 表示自动识别
+        self.format = format        # 返回编辑器标签的 (编码, 换行符)
+        self.loaded = (None, None)  # 上次读取时的 (编码, 换行符)；没有换行时换行符为 None
 
     def load(self):
         if self.getter is not None:
             try:
                 text = self.getter()
+                enc, eol = self.format() if self.format else (None, None)
+                self.loaded = (enc, eol if "\n" in text else None)
                 return text, "编辑器中的内容"
             except tk.TclError:  # 标签已关闭
                 self.getter = None
                 if not self.path:
                     raise OSError("对应的编辑器标签已经关闭")
-        text, enc, eol, info = textio.read_file(self.path)
+        text, enc, eol, info = textio.read_file(self.path, self.encoding)
+        self.loaded = (enc, eol if "\n" in text else None)
         desc = f"{textio.enc_name(enc)} · {textio.EOL_NAMES[eol]}"
         if info["errors"]:
             desc += " · 含无法解码的字节"
+        if info["mixed_eol"]:
+            desc += " · 混用多种换行符"
         return text, desc
 
 
-def diff_opcodes(a, b):
-    """先去掉相同的头尾再交给 difflib，大文件也能较快完成。"""
+MYERS_MAX_D = 800       # 每一轮最多处理的差异数
+MYERS_ROUNDS = 25
+
+
+def _common_ends(a, b):
+    """相同的开头和结尾各有几个元素。"""
     n, m = len(a), len(b)
     p = 0
     while p < n and p < m and a[p] == b[p]:
@@ -48,18 +63,194 @@ def diff_opcodes(a, b):
     s = 0
     while s < n - p and s < m - p and a[n - 1 - s] == b[m - 1 - s]:
         s += 1
+    return p, s
+
+
+def _unique_anchors(a, b):
+    """两边都只出现一次的相同行，取其中顺序一致的最长一组 (patience diff)。"""
+    ca, cb = Counter(a), Counter(b)
+    where = {x: j for j, x in enumerate(b) if cb[x] == 1}
+    tails, links = [], []       # tails[k]: 长度为 k+1 的递增序列末尾 (j, links 的下标)
+    for i, x in enumerate(a):
+        if ca[x] != 1 or x not in where:
+            continue
+        j = where[x]
+        k = bisect.bisect_left(tails, (j,))
+        links.append((i, j, tails[k - 1][1] if k else -1))
+        tails[k:k + 1] = [(j, len(links) - 1)]
+    out = []
+    at = tails[-1][1] if tails else -1
+    while at >= 0:
+        i, j, at = links[at]
+        out.append((i, j))
+    return out[::-1]
+
+
+def _myers_round(a, b):
+    """Myers O(ND) 的一轮。返回 (相同行的配对, 处理到的 a 位置, b 位置)。
+
+    差异超过 MYERS_MAX_D 时，在走得最远的位置停下，由调用者从那里继续。
+    """
+    n, m = len(a), len(b)
+    size = MYERS_MAX_D + 2
+    v, trace = [0] * (2 * size + 1), []
+    end = None
+    for d in range(MYERS_MAX_D + 1):
+        trace.append(array("i", v[size - d - 1:size + d + 2]))
+        for k in range(-d, d + 1, 2):
+            if k == -d or (k != d and v[size + k - 1] < v[size + k + 1]):
+                x = v[size + k + 1]
+            else:
+                x = v[size + k - 1] + 1
+            y = x - k
+            while x < n and y < m and a[x] == b[y]:
+                x += 1
+                y += 1
+            v[size + k] = x
+            if x >= n and y >= m:
+                end = (x, y)
+                break
+        if end:
+            break
+    else:
+        end = max(((v[size + k], v[size + k] - k) for k in range(-d, d + 1, 2)
+                   if v[size + k] <= n and 0 <= v[size + k] - k <= m), key=sum)
+    pairs = []
+    x, y = end
+    for dd in range(d, -1, -1):
+        t, base, k = trace[dd], dd + 1, x - y
+        pk = k + 1 if k == -dd or (k != dd and t[base + k - 1] < t[base + k + 1]) else k - 1
+        px = t[base + pk] if dd else 0
+        py = px - pk if dd else 0
+        while x > px and y > py:
+            x -= 1
+            y -= 1
+            pairs.append((x, y))
+        x, y = px, py
+    return pairs[::-1], end[0], end[1]
+
+
+def _myers(a, b):
+    out = []
+    i = j = 0
+    for _ in range(MYERS_ROUNDS):
+        pairs, di, dj = _myers_round(a[i:], b[j:])
+        out += [(x + i, y + j) for x, y in pairs]
+        i, j = i + di, j + dj
+        if i >= len(a) or j >= len(b):
+            return out
+    return out + [(x + i, y + j) for x, y in _difflib_matches(a[i:], b[j:], True)]
+
+
+def _difflib_matches(a, b, autojunk):
+    sm = difflib.SequenceMatcher(None, a, b, autojunk=autojunk)
+    return [(i + k, j + k) for i, j, size in sm.get_matching_blocks() for k in range(size)]
+
+
+def _matches(a, b, depth=0):
+    """返回相同行的 (左下标, 右下标) 列表。小块用 difflib，大块先用唯一的行切开。"""
+    p, s = _common_ends(a, b)
+    out = [(k, k) for k in range(p)]
+    n, m = len(a) - s, len(b) - s
+    ma, mb = a[p:n], b[p:m]
+    if ma and mb:
+        if len(ma) * len(mb) <= 1000000:
+            found = _difflib_matches(ma, mb, False)
+        else:
+            anchors = _unique_anchors(ma, mb) if depth < 20 else []
+            if anchors:
+                found = []
+                i0 = j0 = 0
+                for i, j in anchors + [(len(ma), len(mb))]:
+                    found += [(x + i0, y + j0) for x, y in _matches(ma[i0:i], mb[j0:j], depth + 1)]
+                    if i < len(ma):
+                        found.append((i, j))
+                    i0, j0 = i + 1, j + 1
+            else:
+                # 只在一边出现的行不可能配对，先去掉
+                keep_a, keep_b = set(mb), set(ma)
+                ia = [i for i, x in enumerate(ma) if x in keep_a]
+                ib = [j for j, x in enumerate(mb) if x in keep_b]
+                found = [(ia[x], ib[y]) for x, y in _myers([ma[i] for i in ia], [mb[j] for j in ib])]
+        out += [(x + p, y + p) for x, y in found]
+    out += [(n + k, m + k) for k in range(s)]
+    return out
+
+
+def diff_opcodes(a, b):
+    """与 difflib 的 get_opcodes() 格式相同，但大文件、重复行很多的文件也能较快完成。"""
+    ids = {}
+    a = [ids.setdefault(x, len(ids)) for x in a]
+    b = [ids.setdefault(x, len(ids)) for x in b]
     ops = []
-    if p:
-        ops.append(("equal", 0, p, 0, p))
-    mid_a, mid_b = a[p:n - s], b[p:m - s]
-    if mid_a or mid_b:
-        sm = difflib.SequenceMatcher(None, mid_a, mid_b,
-                                     autojunk=len(mid_a) + len(mid_b) > 40000)
-        for tag, i1, i2, j1, j2 in sm.get_opcodes():
-            ops.append((tag, i1 + p, i2 + p, j1 + p, j2 + p))
-    if s:
-        ops.append(("equal", n - s, n, m - s, m))
+    i = j = 0
+    for x, y in _matches(a, b) + [(len(a), len(b))]:
+        if x > i or y > j:
+            tag = "replace" if x > i and y > j else "delete" if x > i else "insert"
+            ops.append((tag, i, x, j, y))
+        if x < len(a):
+            if ops and ops[-1][0] == "equal" and ops[-1][2] == x and ops[-1][4] == y:
+                ops[-1] = ("equal", ops[-1][1], x + 1, ops[-1][3], y + 1)
+            else:
+                ops.append(("equal", x, x + 1, y, y + 1))
+        i, j = x + 1, y + 1
     return ops
+
+
+NO_NEWLINE = "\n\\ No newline at end of file"
+
+
+def unified_diff(text_a, text_b, label_a, label_b, context=3, eol="\n"):
+    """生成可供 patch / git apply 使用的 unified diff。内容相同时返回空字符串。
+
+    text_a、text_b 以 \\n 换行；eol 是所针对的文件实际使用的换行符，写在补丁的每一行内容之后。
+    """
+    sides = []
+    for text in (text_a, text_b):
+        lines = [line + eol[:-1] for line in split_lines(text)]
+        if lines and not text.endswith("\n"):
+            lines[-1] = lines[-1][:len(lines[-1]) - len(eol) + 1] + NO_NEWLINE
+        sides.append(lines)
+    a, b = sides
+    groups, group = [], []
+    ops = diff_opcodes(a, b)
+    for k, (tag, i1, i2, j1, j2) in enumerate(ops):
+        if tag != "equal":
+            group.append((tag, i1, i2, j1, j2))
+            continue
+        if group:  # 差异之后的几行
+            end = min(i2 - i1, context)
+            if k < len(ops) - 1 and i2 - i1 <= 2 * context:
+                group.append((tag, i1, i2, j1, j2))
+                continue
+            group.append((tag, i1, i1 + end, j1, j1 + end))
+            groups.append(group)
+            group = []
+        if k < len(ops) - 1:  # 差异之前的几行
+            start = min(i2 - i1, context)
+            group.append((tag, i2 - start, i2, j2 - start, j2))
+    if group:
+        groups.append(group)
+    if not groups:
+        return ""
+
+    def header(prefix, label):
+        return f"{prefix} {label}" + ("\t" if " " in label and "\t" not in label else "")  # 与 git 相同，路径含空格时以 Tab 结束
+
+    def span(start, end):
+        size = end - start
+        return str(start + 1) if size == 1 else f"{start + 1 if size else start},{size}"
+
+    out = [header("---", label_a), header("+++", label_b)]
+    for group in groups:
+        first, last = group[0], group[-1]
+        out.append(f"@@ -{span(first[1], last[2])} +{span(first[3], last[4])} @@")
+        for tag, i1, i2, j1, j2 in group:
+            if tag == "equal":
+                out += [" " + x for x in a[i1:i2]]
+            else:
+                out += ["-" + x for x in a[i1:i2]] + ["+" + x for x in b[j1:j2]]
+    return "\n".join(out) + "\n"
 
 
 def _similar(x, y):
@@ -67,6 +258,11 @@ def _similar(x, y):
     if sm.real_quick_ratio() < 0.5 or sm.quick_ratio() < 0.5:
         return 0.0
     r = sm.ratio()
+    return r if r >= 0.5 else 0.0
+
+
+def _roughly_similar(x, y):
+    r = difflib.SequenceMatcher(None, x, y, autojunk=False).quick_ratio()
     return r if r >= 0.5 else 0.0
 
 
@@ -78,8 +274,11 @@ def align_block(a, b):
     """
     n, m = len(a), len(b)
     anchors = []
-    if 1 < n * m <= 4000:
-        sim = [[_similar(a[i], b[j]) for j in range(m)] for i in range(n)]
+    la, lb = sum(map(len, a)), sum(map(len, b))
+    # 行很长时只比较字符的构成，再长就直接按位置并排，避免界面长时间没有响应
+    similar = _similar if la * lb <= 20000000 else _roughly_similar
+    if 1 < n * m <= 4000 and (similar is _similar or la * m + lb * n <= 3000000):
+        sim = [[similar(a[i], b[j]) for j in range(m)] for i in range(n)]
         dp = [[0.0] * (m + 1) for _ in range(n + 1)]
         for i in range(n - 1, -1, -1):
             for j in range(m - 1, -1, -1):
@@ -112,19 +311,24 @@ def align_block(a, b):
 
 def char_spans(la, lb):
     """一对修改行中，左右各自不同的字符区间。差异过大时返回 None（整行已着色）。"""
-    if len(la) > 3000 or len(lb) > 3000:
-        return None
-    sm = difflib.SequenceMatcher(None, la, lb, autojunk=False)
-    if sm.ratio() < 0.3:
+    p, s = _common_ends(la, lb)
+    ma, mb = la[p:len(la) - s], lb[p:len(lb) - s]
+    if len(ma) * len(mb) > 250000:  # 中间不同的部分太长，不再细分
+        if (p + s) * 2 < 0.3 * (len(la) + len(lb)):
+            return None
+        return [(p, p + len(ma))], [(p, p + len(mb))]
+    sm = difflib.SequenceMatcher(None, ma, mb, autojunk=False)
+    same = p + s + sum(size for _, _, size in sm.get_matching_blocks())
+    if 2 * same < 0.3 * (len(la) + len(lb)):
         return None
     left, right = [], []
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         if tag == "equal":
             continue
         if i2 > i1:
-            left.append((i1, i2))
+            left.append((i1 + p, i2 + p))
         if j2 > j1:
-            right.append((j1, j2))
+            right.append((j1 + p, j2 + p))
     return left, right
 
 
@@ -145,6 +349,7 @@ class DiffWindow(tk.Toplevel):
         self.ignore_case = tk.BooleanVar(value=False)
         self.summary = tk.StringVar(value="请指定左右两个文件后点击「比较」，也可以直接把文件拖放到窗口里。")
         self.lines = ([], [])
+        self.contents = None    # 两侧的全文，导出差异时使用
         self.nums = ([], [])
         self.blocks = []        # [(起始行, 结束行(不含), 类型)]，行号从 0 开始
         self.row_block = []     # 每一行所属的差异块编号，-1 表示相同
@@ -159,9 +364,9 @@ class DiffWindow(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self.close)
         app.diff_windows.append(self)
         if left and right:
-            self.after(30, self.compare)
+            self._schedule("start", self.compare, 30)
         else:
-            self.after(30, lambda: self.entries[0 if not left else 1].focus_set())
+            self._schedule("start", lambda: self.entries[0 if not left else 1].focus_set(), 30)
 
     # ---- 界面 -----------------------------------------------------------
     def _build(self):
@@ -305,12 +510,12 @@ class DiffWindow(tk.Toplevel):
         self.ignore_case.set(self.case_btn.on)
         self._recompare()
 
-    def _schedule(self, key, fn):
+    def _schedule(self, key, fn, delay=None):
         if key not in self._jobs:
             def run():
                 self._jobs.pop(key, None)
                 fn()
-            self._jobs[key] = self.after_idle(run)
+            self._jobs[key] = self.after_idle(run) if delay is None else self.after(delay, run)
 
     # ---- 滚动同步 -------------------------------------------------------
     def _set_driver(self, i):
@@ -327,23 +532,29 @@ class DiffWindow(tk.Toplevel):
     def _on_yscroll(self, i, first, last):
         if i == 0:
             self.vsb.set(first, last)
-            self._schedule("map", self.draw_map)
+            self._schedule("view", self.draw_map_view)
         self._schedule(f"g{i}", lambda: self.draw_gutter(i))
         if self.texts[i] is self.driver:
             self._sync_y(i)
 
+    def _top_row(self, t):
+        """最上面一行的行号，以及它已经滚出画面的像素数。"""
+        split_long_lines(t)
+        line = int(t.index("@0,0").split(".")[0])
+        info = t.dlineinfo(f"{line}.0")
+        return line, max(0, PADY - info[1]) if info else 0
+
     def _sync_y(self, i):
-        """按"行"同步另一侧：即使两侧某些行高度不同（字体回退），也保持同一行对齐。"""
+        """按"行"同步另一侧：即使两侧某些行高度不同（字体回退），也保持同一行对齐。
+
+        直接指定行号，不换算成全文的像素位置：那样 Tk 必须先量完每一行的高度，几万行时界面会停住好几秒。
+        """
         src, dst = self.texts[i], self.texts[1 - i]
-        line = int(src.index("@0,0").split(".")[0])
-        info = src.dlineinfo(f"{line}.0")
-        hidden = max(0, PADY - info[1]) if info else 0
-        total = ypixels(dst, "1.0", "end")
-        if total <= 0:
-            return
-        frac = (ypixels(dst, "1.0", f"{line}.0") + hidden) / total
-        if abs(dst.yview()[0] - frac) > 1e-9:
-            dst.yview_moveto(frac)
+        top = line, hidden = self._top_row(src)
+        if self._top_row(dst) != top:
+            dst.yview(f"{line}.0")
+            if hidden:
+                dst.yview_scroll(hidden, "pixels")
 
     def _on_xscroll(self, i, first, last):
         self.hsbs[i].set(first, last)
@@ -373,6 +584,7 @@ class DiffWindow(tk.Toplevel):
         p = self.theme.p
         ascent = self.font.metrics("ascent")
         cur_range = range(*self.blocks[self.cur][:2]) if self.cur is not None else range(0)
+        split_long_lines(t)
         ln = int(t.index("@0,0").split(".")[0])
         while ln <= len(nums):
             info = t.dlineinfo(f"{ln}.0")
@@ -404,8 +616,17 @@ class DiffWindow(tk.Toplevel):
             y1 = s / rows * h
             y2 = max(y1 + 2, e / rows * h)
             c.create_rectangle(3, y1, w - 3, y2, fill=p[DIFF_MARK_KEY[kind]], width=0)
+        self.draw_map_view()
+
+    def draw_map_view(self):
+        """缩略图上表示当前画面的方框。滚动时只重画它，不重画所有差异。"""
+        c = self.map
+        c.delete("view")
+        if not self.row_block:
+            return
+        h, w = c.winfo_height(), c.winfo_width()
         f, l = self.texts[0].yview()
-        c.create_rectangle(1, f * h, w - 2, max(f * h + 4, l * h), outline=p["dim"])
+        c.create_rectangle(1, f * h, w - 2, max(f * h + 4, l * h), outline=self.theme.p["dim"], tags="view")
 
     def _map_click(self, event):
         h = self.map.winfo_height()
@@ -442,11 +663,11 @@ class DiffWindow(tk.Toplevel):
         return src
 
     def _recompare(self):
-        if self.lines[0] or self.lines[1]:
+        if self.contents is not None:
             self.compare()
 
     def compare(self):
-        loaded = []
+        loaded, contents = [], []
         for i in (0, 1):
             src = self._resolve(i)
             if src is None:
@@ -463,14 +684,29 @@ class DiffWindow(tk.Toplevel):
             lines = split_lines(text)
             self.info_vars[i].set(f"{desc} · {len(lines)} 行")
             loaded.append(lines)
+            contents.append(text)
         names = [os.path.basename(s.path) if s.path else s.label for s in self.sources]
         self.title(f"{names[0]} ↔ {names[1]} — 文件对比")
+        self.contents = tuple(contents)
         self.config(cursor="watch")
         self.update_idletasks()
         try:
             self._render(*loaded)
         finally:
             self.config(cursor="")
+
+    def _format_notes(self):
+        """逐行对比看不出来的差异：文件末尾的换行、换行符、编码。"""
+        notes = []
+        ends = [text.endswith("\n") for text in self.contents]
+        if all(self.contents) and ends[0] != ends[1]:
+            notes.append(f"仅{'左' if ends[0] else '右'}侧以换行结尾")
+        (enc_a, eol_a), (enc_b, eol_b) = (s.loaded for s in self.sources)
+        if eol_a and eol_b and eol_a != eol_b:
+            notes.append(f"换行符不同 ({textio.EOL_NAMES[eol_a]} / {textio.EOL_NAMES[eol_b]})")
+        if enc_a and enc_b and enc_a != enc_b:
+            notes.append(f"编码不同 ({textio.enc_name(enc_a)} / {textio.enc_name(enc_b)})")
+        return notes
 
     def _key(self):
         ws, case = self.ignore_ws.get(), self.ignore_case.get()
@@ -545,30 +781,36 @@ class DiffWindow(tk.Toplevel):
                         t.tag_add("fill", f"{filler[0] + 1}.0", f"{filler[-1] + 2}.0")
             for row, sp in spans:
                 for c1, c2 in sp[side]:
-                    t.tag_add("chgchar", f"{row + 1}.{c1}", f"{row + 1}.{c2}")
+                    line = rows[side][row]
+                    t.tag_add("chgchar", f"{row + 1}.{tk_len(line[:c1])}", f"{row + 1}.{tk_len(line[:c2])}")
             t.configure(state="disabled")
             t.yview_moveto(0)
             t.xview_moveto(0)
 
         n = len(blocks)
+        notes = self._format_notes()
         if n == 0:
-            same_text = a == b
-            self.summary.set("两个文件内容相同。" if same_text else "在忽略空白 / 大小写的条件下内容相同。")
+            same = "各行内容相同" if a == b else "在忽略空白 / 大小写的条件下内容相同"
+            if notes:
+                self.summary.set(f"{same}，但" + "，".join(notes))
+            else:
+                self.summary.set("两个文件内容相同。" if a == b else same + "。")
         else:
             counts = {k: sum(1 for blk in blocks if blk[2] == k) for k in KIND_NAME}
             detail = "，".join(f"{KIND_NAME[k]} {v}" for k, v in counts.items() if v)
-            self.summary.set(f"共 {n} 处差异（{detail}）")
+            self.summary.set(" · ".join([f"共 {n} 处差异（{detail}）"] + notes))
         self._base_summary = self.summary.get()
         self.driver = self.texts[0]
         for i in (0, 1):
             self.draw_gutter(i)
         self.draw_map()
         if blocks:
-            self.after_idle(lambda: self.goto_block(0))
+            self._schedule("first", lambda: self.goto_block(0))
 
     # ---- 差异导航 -------------------------------------------------------
     def _visible_rows(self):
         t = self.texts[0]
+        split_long_lines(t)
         top = int(t.index("@0,0").split(".")[0]) - 1
         bottom = int(t.index(f"@0,{t.winfo_height()}").split(".")[0]) - 1
         return top, bottom
@@ -608,9 +850,7 @@ class DiffWindow(tk.Toplevel):
         s, e, kind = self.blocks[idx]
         t = self.texts[0]
         self.driver = t
-        total = ypixels(t, "1.0", "end")
-        if total:
-            t.yview_moveto(ypixels(t, "1.0", f"{max(0, s - 3) + 1}.0") / total)
+        t.yview(f"{max(0, s - 3) + 1}.0")
         for tt in self.texts:
             tt.mark_set("insert", f"{s + 1}.0")
         self.summary.set(f"{self._base_summary} · 第 {idx + 1} 处（{KIND_NAME[kind]}）")
@@ -661,19 +901,27 @@ class DiffWindow(tk.Toplevel):
             self.compare()
 
     def export(self):
-        if not (self.lines[0] or self.lines[1]):
+        if self.contents is None:
             self.bell()
+            return
+        # git apply 不接受 C:\ 开头的路径，两行也必须指向同一个文件：都用左侧的文件名，实际来源写在 Tab 之后（补丁工具会忽略）
+        left, right = self.sources
+        name = os.path.basename(left.path) if left.path else left.label
+        # 补丁的内容必须与左侧文件的字节一致，因此沿用它的换行符和 BOM
+        eol = "\r\n" if (left.loaded[1] or right.loaded[1]) == "\r\n" else "\n"
+        bom = "\ufeff" if left.loaded[0] == "utf-8-sig" else ""
+        a, b = (bom + text for text in self.contents)
+        out = unified_diff(a, b, f"a/{name}\t{left.label}", f"b/{name}\t{right.label}", eol=eol)
+        if not out:
+            messagebox.showinfo("文件对比", "两侧的文字内容相同，没有可导出的差异。", parent=self)
             return
         path = filedialog.asksaveasfilename(parent=self, title="导出差异（unified diff 格式）",
                                             defaultextension=".diff",
                                             filetypes=[("Diff 文件", "*.diff *.patch"), ("所有文件", "*.*")])
         if not path:
             return
-        labels = [s.path or s.label for s in self.sources]
-        out = difflib.unified_diff(self.lines[0], self.lines[1], labels[0], labels[1], lineterm="")
         try:
-            with open(path, "w", encoding="utf-8", newline="\n") as f:
-                f.write("\n".join(out) + "\n")
+            textio.write_file(path, out, "utf-8", "\n")
         except OSError as e:
             messagebox.showerror("文件对比", f"导出失败:\n{e}", parent=self)
             return
@@ -696,4 +944,8 @@ class DiffWindow(tk.Toplevel):
     def close(self):
         if self in self.app.diff_windows:
             self.app.diff_windows.remove(self)
+        for job in self._jobs.values():
+            self.after_cancel(job)
+        self._jobs.clear()
         self.destroy()
+        self.theme.prune()

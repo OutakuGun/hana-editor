@@ -19,6 +19,7 @@ class DropTarget:
         self.interval = interval
         self.queue = []
         self.ok = False
+        self._job = None
         if sys.platform != "win32":
             return
         try:
@@ -26,7 +27,13 @@ class DropTarget:
             self.ok = True
         except Exception:
             return
+        widget.bind("<Destroy>", self._on_destroy, add="+")
         self._poll()
+
+    def _on_destroy(self, event):
+        if event.widget is self.widget and self._job is not None:
+            self.widget.after_cancel(self._job)
+            self._job = None
 
     def _install(self):
         import ctypes
@@ -83,6 +90,7 @@ class DropTarget:
         accept(hwnd, True)
 
     def _poll(self):
+        self._job = None
         while self.queue:
             files, pt = self.queue.pop(0)
             try:
@@ -91,6 +99,7 @@ class DropTarget:
                 import traceback
                 traceback.print_exc()
         try:
-            self.widget.after(self.interval, self._poll)
+            if self.widget.winfo_exists():  # 处理拖放时窗口可能已被关闭
+                self._job = self.widget.after(self.interval, self._poll)
         except tk.TclError:
             pass

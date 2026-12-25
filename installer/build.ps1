@@ -7,6 +7,7 @@ $root = Split-Path -Parent $here
 
 # 1. 生成图标
 python "$here\make_icon.py" $root
+if ($LASTEXITCODE -ne 0) { throw "生成图标失败" }
 
 # 2. 打包成 exe（目录形式，启动比单文件快）
 python -m PyInstaller --noconfirm --clean --windowed --onedir `

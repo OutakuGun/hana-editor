@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """主题配色、字体选择等共用设置和小工具。"""
+import bisect
+import re
 import tkinter as tk
+import unicodedata
 from tkinter import font as tkfont
 
 BRAND_GRADIENT = ("#e11a27", "#F2501A", "#EDAB36")
@@ -73,19 +76,46 @@ def blend(c1, c2, t):
     return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
 
 
-def ypixels(text, index1, index2):
-    """Text 中两个位置之间的像素高度（强制更新行高缓存）。"""
-    try:
-        r = text.tk.call(text._w, "count", "-update", "-ypixels", index1, index2)
-    except tk.TclError:
-        return 0
-    try:
-        return int(r)
-    except (TypeError, ValueError):
-        try:
-            return int(text.tk.splitlist(r)[-1])
-        except Exception:
-            return 0
+LONG_LINE = 3000    # 超过这个长度的行需要特别处理
+
+
+def _split_long_line(text, ln):
+    if text.compare(f"{ln}.{LONG_LINE}", ">=", f"{ln}.0 lineend"):
+        return
+    size = int(text.index(f"{ln}.0 lineend").split(".")[1])
+    last = text.tag_prevrange("split", f"{ln}.0 lineend", f"{ln}.0")
+    if last and size - int(last[0].split(".")[1]) < LONG_LINE:
+        return
+    step = max(300, size // 500)
+    cols = [min(size, c) for start in range(0, size, 2 * step) for c in (start, start + step)]
+    text.tag_configure("split", underline=False)  # 没有任何显示选项的标记会被 Tk 忽略，不会重新分段
+    text.tag_remove("split", f"{ln}.0", f"{ln}.0 lineend")
+    text.tag_add("split", *[f"{ln}.{c}" for c in cols])
+
+
+def split_long_lines(text):
+    """给可见的长行交替加上看不出来的标记，使 Tk 把它分成小段。
+
+    Tk 查找"某个坐标是哪个字"（index @x,y）时逐段测量，耗时与段长的平方成正比：
+    横向滚动后，一行 15000 字时每次点击或重绘约需 9 秒，分段后约 0.01 秒。
+    在使用 @x,y 之前调用。
+    """
+    if text.xview()[0] == 0:
+        top = int(text.index("@0,0").split(".")[0])
+    else:  # 已经横向滚动，@0,0 本身就可能很慢，改为从大致的位置向两边找
+        total = int(text.index("end-1c").split(".")[0])
+        guess = 1 + int(text.yview()[0] * total)
+        top = next((ln for k in range(300) for ln in (guess - k, guess + k)
+                    if 1 <= ln <= total and text.dlineinfo(f"{ln}.0")), None)
+        if top is None:
+            return
+        while top > 1 and text.dlineinfo(f"{top - 1}.0"):
+            top -= 1
+    _split_long_line(text, top)
+    ln = top + 1
+    while text.compare(f"{ln}.0", "<", "end") and text.dlineinfo(f"{ln}.0"):
+        _split_long_line(text, ln)
+        ln += 1
 
 
 def split_lines(text):
@@ -95,3 +125,69 @@ def split_lines(text):
     if lines[-1] == "":
         lines.pop()
     return lines
+
+
+# ---- 位置换算 ----------------------------------------------------------------
+_wide = False   # Tk 8.6 把表情符号等 BMP 以外的字符算作 2 个字符，Tk 9 算作 1 个
+
+
+def detect_wide(root):
+    global _wide
+    _wide = int(root.tk.call("string", "length", "\U0001f600")) == 2
+
+
+def tk_len(s):
+    """字符串在 Tk 的索引中占几个字符。"""
+    if not _wide or s.isascii():
+        return len(s)
+    return len(s) + sum(1 for ch in s if ch > "\uffff")
+
+
+class LineIndex:
+    """在 Python 字符偏移与 Tk 的 "行.列" 索引之间转换。"""
+
+    def __init__(self, content):
+        self.size = len(content)
+        self.starts = [0] + [m.end() for m in re.finditer("\n", content)]
+        self.content = content if _wide and any(ch > "\uffff" for ch in content) else None
+
+    def index(self, offset):
+        ln = bisect.bisect_right(self.starts, offset) - 1
+        start = self.starts[ln]
+        col = offset - start if self.content is None else tk_len(self.content[start:offset])
+        return f"{ln + 1}.{col}"
+
+    def offset(self, text, index):
+        return self.position(*map(int, text.index(index).split(".")))
+
+    def position(self, ln, col):
+        pos = self.starts[ln - 1]
+        if self.content is None:
+            return pos + col
+        while col > 0 and pos < self.size:
+            col -= 2 if self.content[pos] > "\uffff" else 1
+            pos += 1
+        return pos
+
+
+def expand_tabs(s, width, prefix=""):
+    """制表符转空格。prefix 是 s 之前、同一行的文字；全角字符按 2 列计算。"""
+    def advance(col, ch):
+        if ch == "\t":
+            return col + width - col % width
+        return col + (2 if unicodedata.east_asian_width(ch) in "WF" else 1)
+
+    col = 0
+    for ch in prefix:
+        col = advance(col, ch)
+    out = []
+    for ch in s:
+        if ch == "\n":
+            col = 0
+        else:
+            new = advance(col, ch)
+            if ch == "\t":
+                ch = " " * (new - col)
+            col = new
+        out.append(ch)
+    return "".join(out)

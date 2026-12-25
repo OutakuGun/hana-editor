@@ -7,6 +7,7 @@
     python main.py --diff [左侧文件 [右侧文件]]
 """
 import bisect
+import contextlib
 import datetime
 import json
 import os
@@ -33,8 +34,10 @@ from tkinter import font as tkfont
 
 import dnd
 import textio
-from common import pick_font_family
+from common import (LONG_LINE, LineIndex, detect_wide, expand_tabs, pick_font_family,
+                    split_long_lines, tk_len)
 from diffview import DiffWindow, Source
+from relimit import RegexTimeout, run_limited
 from ui import FlatButton, GradientLine, Logo, TabBar, Theme, dark_entry
 
 APP_NAME = "Hana Editor"
@@ -55,6 +58,9 @@ SETTINGS_PATH = _settings_path()
 MAX_RECENT = 12
 LARGE_FILE = 30 * 1024 * 1024
 LIVE_SEARCH_LIMIT = 5 * 1024 * 1024
+LIVE_SEARCH_SECONDS = 0.8     # 即时查找的时限
+SEARCH_SECONDS = 8            # 查找 / 替换的时限
+MARK_MARGIN = 50              # 可见范围上下多标记的行数，滚动时不会闪烁
 
 DEFAULT_SETTINGS = {
     "geometry": "1180x740",
@@ -111,31 +117,60 @@ SHORTCUTS = [
 ]
 
 
-def load_settings():
+def _clean_settings(data):
+    """只接受类型和范围正确的项，其余沿用默认值（设置文件可能被改坏）。"""
     s = dict(DEFAULT_SETTINGS)
+    if not isinstance(data, dict):
+        return s
+
+    def is_int(v, lo, hi):
+        return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+
+    checks = {
+        "geometry": lambda v: isinstance(v, str) and re.fullmatch(r"\d{2,5}x\d{2,5}([+-]-?\d{1,5}){0,2}", v),
+        "theme": lambda v: v in ("dark", "light"),
+        "font_family": lambda v: isinstance(v, str),
+        "font_size": lambda v: is_int(v, 6, 72),
+        "tab_width": lambda v: is_int(v, 1, 32),
+        "default_encoding": lambda v: isinstance(v, str) and v in textio.ENCODINGS,
+        "default_eol": lambda v: isinstance(v, str) and v in textio.EOL_NAMES,
+        "recent": lambda v: isinstance(v, list),
+    }
+    for key, default in DEFAULT_SETTINGS.items():
+        if key in data and checks.get(key, lambda v: isinstance(v, bool))(data[key]):
+            s[key] = data[key]
+    s["recent"] = [p for p in s["recent"] if isinstance(p, str)][:MAX_RECENT]
+    return s
+
+
+def load_settings():
     try:
         with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
             data = json.load(f)
-        if isinstance(data, dict):
-            s.update({k: v for k, v in data.items() if k in DEFAULT_SETTINGS})
-    except (OSError, ValueError):
-        pass
-    if s["default_encoding"] not in textio.ENCODINGS:
-        s["default_encoding"] = "utf-8"
-    if s["default_eol"] not in textio.EOL_NAMES:
-        s["default_eol"] = "\r\n"
-    if s["theme"] not in ("dark", "light"):
-        s["theme"] = "dark"
-    return s
+    except (OSError, ValueError, RecursionError):
+        data = None
+    return _clean_settings(data)
 
 
 def save_settings(s):
     try:
         os.makedirs(os.path.dirname(SETTINGS_PATH), exist_ok=True)
-        with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
-            json.dump(s, f, ensure_ascii=False, indent=2)
+        textio.write_bytes(SETTINGS_PATH, json.dumps(s, ensure_ascii=False, indent=2).encode("utf-8", "replace"))
     except OSError:
         pass
+
+
+def visible_geometry(root, geometry):
+    """上次所在的显示器可能已经断开：标题栏不在任何屏幕范围内时，只保留窗口大小。"""
+    m = re.fullmatch(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", geometry)
+    if not m:
+        return geometry
+    w, h, x, y = map(int, m.groups())
+    vx, vy = root.winfo_vrootx(), root.winfo_vrooty()
+    vw, vh = root.winfo_vrootwidth(), root.winfo_vrootheight()
+    if x + w < vx + 80 or x > vx + vw - 80 or y < vy - 20 or y > vy + vh - 60:
+        return f"{w}x{h}"
+    return geometry
 
 
 def build_regex(pattern, regex=False, case=False, word=False):
@@ -146,26 +181,26 @@ def build_regex(pattern, regex=False, case=False, word=False):
     return re.compile(p, flags)
 
 
-class LineIndex:
-    """在 Python 字符偏移与 Tk 的 "行.列" 索引之间转换。"""
+def sub_range(rx, fn, content, lo, hi):
+    """替换 content[lo:hi] 中的匹配，返回 (这一段的新内容, 次数)。
 
-    def __init__(self, content):
-        self.starts = [0] + [m.end() for m in re.finditer("\n", content)]
-
-    def index(self, offset):
-        ln = bisect.bisect_right(self.starts, offset) - 1
-        return f"{ln + 1}.{offset - self.starts[ln]}"
-
-    def offset(self, text, index):
-        ln, col = map(int, text.index(index).split("."))
-        return self.starts[ln - 1] + col
-
-
-def _shift(index, base_ln, base_col):
-    ln, col = map(int, index.split("."))
-    if ln == 1:
-        col += base_col
-    return f"{ln + base_ln - 1}.{col}"
+    匹配时能看到范围之外的文字，因此全字匹配、^、(?<=a) 等在范围边缘的结果与查找时相同。
+    """
+    if lo == 0 and hi == len(content):
+        return rx.subn(fn, content)
+    out, pos, n = [], lo, 0
+    for m in rx.finditer(content, lo):
+        if m.end() > hi and m.start() < hi:  # 超出范围的匹配，截到范围末尾再试一次
+            m = rx.match(content, m.start(), hi)
+            if not m:
+                break
+        if m.start() > hi or m.end() > hi or m.start() == hi > lo and content[hi - 1] == "\n":
+            break  # 范围以换行结束时，不包括下一行的开头
+        out += content[pos:m.start()], fn(m)
+        pos = m.end()
+        n += 1
+    out.append(content[pos:hi])
+    return "".join(out), n
 
 
 # ----------------------------------------------------------------------------
@@ -183,6 +218,12 @@ class EditorTab(tk.Frame):
         self.encoding = s["default_encoding"]
         self.eol = s["default_eol"]
         self.mtime = None
+        self.missing = False         # 磁盘上的文件已被删除
+        self.lossy = False           # 打开时有无法解码的字节，保存会改变这些字节
+        self.read_encoding = None    # 自动识别不可靠时，重新读取该文件要用的编码
+        self._found = None           # 全部匹配 (区间, 起点, LineIndex)；只有可见的部分加上高亮
+        self._found_sel = None       # 查找功能选中的范围（区别于用户自己选的）
+        self._overwrite_pos = None
         EditorTab.counter += 1
         self.untitled_name = f"无标题 {EditorTab.counter}"
         self._gutter_job = None
@@ -193,12 +234,13 @@ class EditorTab(tk.Frame):
             self, wrap="char" if s["wrap"] else "none", undo=True, maxundo=-1,
             autoseparators=True, font=app.font, bd=0, highlightthickness=0,
             padx=10, pady=6, insertwidth=2, tabstyle="wordprocessor", spacing1=1, spacing3=1,
+            blockcursor=app.overwrite,
         )
         self.vsb = ttk.Scrollbar(self, orient="vertical", command=self.text.yview,
                                  style="Hana.Vertical.TScrollbar")
         self.hsb = ttk.Scrollbar(self, orient="horizontal", command=self.text.xview,
                                  style="Hana.Horizontal.TScrollbar")
-        self.text.configure(yscrollcommand=self._on_yscroll, xscrollcommand=self.hsb.set)
+        self.text.configure(yscrollcommand=self._on_yscroll, xscrollcommand=self._on_xscroll)
         self.gutter.grid(row=0, column=0, sticky="ns")
         self.text.grid(row=0, column=1, sticky="nsew")
         self.vsb.grid(row=0, column=2, sticky="ns")
@@ -229,7 +271,7 @@ class EditorTab(tk.Frame):
         t.bind("<Return>", self._on_return)
         t.bind("<KP_Enter>", self._on_return)
         t.bind("<Key>", self._on_key)
-        t.bind("<Insert>", lambda e: (app.toggle_overwrite(), "break")[1])
+        t.bind("<Insert>", self._on_insert_key)
         t.bind("<Escape>", lambda e: (app.findbar.close(), self.clear_found()))
         t.bind("<Control-MouseWheel>", self._on_ctrl_wheel)
         t.bind("<Button-3>", self._context_menu)
@@ -248,6 +290,8 @@ class EditorTab(tk.Frame):
         t.tag_configure("curline", background=p["curline"])
         t.tag_configure("zenkaku", background=p["zenkaku"])
         t.tag_configure("found", background=p["found"])
+        self.show_scope()
+        t.tag_lower("scope")
         t.tag_lower("curline")
         t.tag_raise("sel")
         self.schedule_redraw()
@@ -270,11 +314,18 @@ class EditorTab(tk.Frame):
 
     def as_source(self, force_buffer=False):
         if self.path and not self.modified() and not force_buffer:
-            return Source(path=self.path)
-        return Source(path=self.path, getter=self.get_content,
+            return Source(path=self.path, encoding=self.read_encoding)
+        return Source(path=self.path, getter=self.get_content, format=lambda: (self.encoding, self.eol),
                       label=f"{self.name()}（编辑器中的内容）")
 
-    def set_loaded(self, path, content, encoding, eol, keep_position=False):
+    def destroy(self):
+        for job in (self._gutter_job, self._marks_job):
+            if job is not None:
+                self.after_cancel(job)
+        self._gutter_job = self._marks_job = None
+        super().destroy()
+
+    def set_loaded(self, path, content, encoding, eol, mtime, keep_position=False):
         t = self.text
         pos, top = t.index("insert"), t.yview()[0]
         t.delete("1.0", "end")
@@ -283,12 +334,11 @@ class EditorTab(tk.Frame):
         t.edit_modified(False)
         self.path = os.path.abspath(path)
         self.encoding, self.eol = encoding, eol
-        try:
-            self.mtime = os.path.getmtime(self.path)
-        except OSError:
-            self.mtime = None
+        self.mtime = mtime
+        self.missing = False
+        self._found_sel = None
         if keep_position:
-            t.mark_set("insert", pos)
+            self.restore_cursor(pos)
             t.yview_moveto(top)
         else:
             t.mark_set("insert", "1.0")
@@ -323,7 +373,12 @@ class EditorTab(tk.Frame):
         self.vsb.set(first, last)
         self.schedule_redraw()
 
+    def _on_xscroll(self, first, last):
+        self.hsb.set(first, last)
+        self.schedule_redraw()
+
     def _on_text_changed(self, event=None):
+        self._found = None  # 位置已经变化；现有的高亮保留到重新查找为止
         self.schedule_redraw()
         self._update_curline()
         if self.app.current_tab() is self:
@@ -361,6 +416,7 @@ class EditorTab(tk.Frame):
         ascent = f.metrics("ascent")
         cur = int(t.index("insert").split(".")[0])
         hl = self.app.settings["highlight_line"] and not t.tag_ranges("sel")
+        split_long_lines(t)
         ln = int(t.index("@0,0").split(".")[0])
         first = ln
         while ln <= total:
@@ -381,26 +437,71 @@ class EditorTab(tk.Frame):
                           fill=p["gutter_cur"] if ln == cur else p["gutter_fg"])
             ln += 1
 
+    def _visible_ranges(self):
+        """可见范围（上下多算一些），返回 [(行号, 起始列, 结束列), ...]，结束列为 None 表示到行尾。
+
+        很长的行只取屏幕上的一段：Tk 在一行内有大量标记时会非常慢。
+        """
+        t = self.text
+        w, h = t.winfo_width(), t.winfo_height()
+        split_long_lines(t)
+        top, left = map(int, t.index("@0,0").split("."))
+        bottom, right = map(int, t.index(f"@{w},{h}").split("."))
+        total = int(t.index("end-1c").split(".")[0])
+        wrap = self.app.settings["wrap"]
+        out = []
+        for ln in range(max(1, top - MARK_MARGIN), min(total, bottom + MARK_MARGIN) + 1):
+            if t.compare(f"{ln}.{LONG_LINE}", ">=", f"{ln}.0 lineend"):
+                out.append((ln, 0, None))
+            elif top <= ln <= bottom:
+                if wrap:
+                    a, b = left if ln == top else 0, right if ln == bottom else None
+                else:
+                    info = t.dlineinfo(f"{ln}.0")
+                    y = info[1] + 1 if info else 0
+                    a, b = (int(t.index(f"@{x},{y}").split(".")[1]) for x in (0, w))
+                out.append((ln, max(0, a - 200), None if b is None else b + 200))
+        return out
+
     def update_visible_marks(self):
-        """在可见范围内标出全角空格（类似サクラエディタ的 □ 显示）。"""
+        """在可见范围内标出查找结果和全角空格（类似サクラエディタ的 □ 显示）。"""
         self._marks_job = None
         t = self.text
-        try:
-            first = t.index("@0,0 linestart")
-            last = t.index(f"@0,{t.winfo_height()} lineend")
-        except tk.TclError:
+        t.tag_remove("zenkaku", "1.0", "end")
+        zenkaku = self.app.settings["show_zenkaku"]
+        if not zenkaku and not self._found:
             return
-        t.tag_remove("zenkaku", first, last)
-        if not self.app.settings["show_zenkaku"]:
-            return
-        chunk = t.get(first, last)
-        if "　" not in chunk:
-            return
-        li = LineIndex(chunk)
-        base_ln, base_col = map(int, first.split("."))
-        for m in re.finditer("　+", chunk):
-            a, b = li.index(m.start()), li.index(m.end())
-            t.tag_add("zenkaku", _shift(a, base_ln, base_col), _shift(b, base_ln, base_col))
+        ranges = self._visible_ranges()
+        if zenkaku:
+            for ln, a, b in ranges:
+                chunk = t.get(f"{ln}.{a}", f"{ln}.0 lineend" if b is None else f"{ln}.{b}")
+                for m in re.finditer("　+", chunk):
+                    start = a + tk_len(chunk[:m.start()])
+                    t.tag_add("zenkaku", f"{ln}.{start}", f"{ln}.{start + len(m.group())}")
+        if self._found:
+            self._mark_found(ranges)
+
+    def _mark_found(self, ranges):
+        spans, starts, li = self._found
+        t = self.text
+        t.tag_remove("found", "1.0", "end")
+        indexes, done = [], 0
+        for ln, a, b in ranges:
+            if ln > len(li.starts):
+                break
+            start = li.starts[ln - 1]
+            end = li.starts[ln] if ln < len(li.starts) else li.size
+            lo = min(end, li.position(ln, a)) if a else start
+            hi = end if b is None else min(end, li.position(ln, b))
+            k = max(done, bisect.bisect_left(starts, lo))
+            if k > done and spans[k - 1][1] > lo:  # 从前面延伸过来的匹配
+                k -= 1
+            while k < len(spans) and spans[k][0] < hi:
+                indexes += map(li.index, spans[k])
+                k += 1
+            done = max(done, k)
+        if indexes:
+            t.tag_add("found", *indexes)
 
     def _gutter_click(self, event):
         idx = self.text.index(f"@0,{event.y}")
@@ -421,21 +522,53 @@ class EditorTab(tk.Frame):
         self.text.mark_set("insert", f"{idx} lineend +1c")
 
     # ---- 键盘 / 鼠标 ----------------------------------------------------
+    @contextlib.contextmanager
+    def undo_group(self):
+        """其中的所有修改合并为一次撤销。"""
+        t = self.text
+        t.configure(autoseparators=False)
+        try:
+            t.edit_separator()
+            yield
+            t.edit_separator()
+        finally:
+            t.configure(autoseparators=True)
+
     def _on_return(self, event):
         t = self.text
-        if t.tag_ranges("sel"):
-            t.delete("sel.first", "sel.last")
-        line = t.get("insert linestart", "insert")
-        indent = re.match(r"[ \t　]*", line).group(0)
-        t.insert("insert", "\n" + indent)
+        with self.undo_group():
+            if t.tag_ranges("sel"):
+                t.delete("sel.first", "sel.last")
+            line = t.get("insert linestart", "insert")
+            indent = re.match(r"[ \t　]*", line).group(0)
+            t.insert("insert", "\n" + indent)
         t.see("insert")
         return "break"
 
+    def _on_insert_key(self, event):
+        if event.state & 0x5:  # Shift+Insert 粘贴、Ctrl+Insert 复制
+            return None
+        self.app.toggle_overwrite()
+        return "break"
+
     def _on_key(self, event):
-        if (self.app.overwrite and event.char and event.char >= " "
-                and not (event.state & 0x4) and not self.text.tag_ranges("sel")):
-            if self.text.compare("insert", "<", "insert lineend"):
-                self.text.delete("insert")
+        t = self.text
+        if (not self.app.overwrite or not event.char or event.char < " " or event.char == "\x7f"
+                or event.state & 0x4 or t.tag_ranges("sel")):
+            return None
+        t.configure(autoseparators=False)
+        try:
+            if t.index("insert") != self._overwrite_pos:  # 连续输入的文字合并为一次撤销
+                t.edit_separator()
+            for ch in event.char:
+                if t.compare("insert", "<", "insert lineend"):
+                    t.delete("insert")
+                t.insert("insert", ch)
+        finally:
+            t.configure(autoseparators=True)
+        self._overwrite_pos = t.index("insert")
+        t.see("insert")
+        return "break"
 
     def _on_ctrl_wheel(self, event):
         self.app.zoom(1 if event.delta > 0 else -1)
@@ -482,23 +615,27 @@ class EditorTab(tk.Frame):
         t.see("insert")
         t.focus_set()
 
+    def restore_cursor(self, index):
+        """内容变化后放回光标。Tk 8.6 中表情符号占 2 列，停在中间时输入文字会把它拆成两半。"""
+        t = self.text
+        t.mark_set("insert", index)
+        if "\udc00" <= t.get("insert") <= "\udfff":
+            ln, col = t.index("insert").split(".")
+            t.mark_set("insert", f"{ln}.{max(0, int(col) - 1)}")
+
     def replace_range(self, a, b, new, select=False):
         """把 a..b 替换为 new，作为一次撤销单位。"""
         t = self.text
         a = t.index(a)
         b = t.index(b)
         pos, top = t.index("insert"), t.yview()[0]
-        t.configure(autoseparators=False)
-        try:
-            t.edit_separator()
+        with self.undo_group():
             t.delete(a, b)
             t.insert(a, new)
-            t.edit_separator()
-        finally:
-            t.configure(autoseparators=True)
         if select:
+            t.tag_remove("sel", "1.0", "end")
             t.tag_add("sel", a, f"{a}+{len(new)}c")
-        t.mark_set("insert", pos)
+        self.restore_cursor(pos)
         t.yview_moveto(top)
 
     def transform_selection(self, fn):
@@ -511,10 +648,48 @@ class EditorTab(tk.Frame):
             self.replace_range("sel.first", "sel.last", new, select=True)
         return True
 
+    def tabs_to_spaces(self, width):
+        t = self.text
+        prefix = t.get("sel.first linestart", "sel.first") if t.tag_ranges("sel") else ""
+        return self.transform_selection(lambda s: expand_tabs(s, width, prefix))
+
     # ---- 查找 / 替换 ----------------------------------------------------
-    def find(self, rx, backwards=False, start=None):
+    def remember_scope(self):
+        """记住用户自己选择的范围，供「仅在选区内替换」使用（查找会移动选区）。"""
+        t = self.text
+        if t.tag_ranges("sel"):
+            r = (t.index("sel.first"), t.index("sel.last"))
+            if r != self._found_sel:
+                self.set_scope(*r)
+
+    def set_scope(self, a, b):
+        self.clear_scope()
+        self.text.tag_add("scope", a, b)
+
+    def clear_scope(self):
+        self.text.tag_remove("scope", "1.0", "end")
+
+    def scope(self):
+        r = self.text.tag_ranges("scope")
+        return (self.text.index(r[0]), self.text.index(r[-1])) if r else None
+
+    def show_scope(self):
+        on = self.app.find_opts["insel"]
+        self.text.tag_configure("scope", background=self.app.theme.p["zenkaku"] if on else "")
+
+    def selection_in_scope(self):
+        t, r = self.text, self.scope()
+        return bool(r and t.tag_ranges("sel")
+                    and t.compare("sel.first", ">=", r[0]) and t.compare("sel.last", "<=", r[1]))
+
+    def mark_selection_found(self):
+        t = self.text
+        self._found_sel = (t.index("sel.first"), t.index("sel.last")) if t.tag_ranges("sel") else None
+
+    def find(self, rx, backwards=False, start=None, seconds=None):
         """查找并选中。返回 None=未找到，否则 (是否绕回, 匹配起点偏移)。"""
         t = self.text
+        self.remember_scope()
         content = self.get_content()
         li = LineIndex(content)
         if start is not None:
@@ -523,48 +698,48 @@ class EditorTab(tk.Frame):
             a, b = li.offset(t, "sel.first"), li.offset(t, "sel.last")
         else:
             a = b = li.offset(t, "insert")
-        wrapped = False
-        m = None
-        if not backwards:
+
+        def forward():
             m = rx.search(content, b)
-            if m and m.start() == m.end() == b:
+            if m and start is None and m.start() == m.end() == b:
                 m = rx.search(content, b + 1) if b < len(content) else None
-            if m is None:
-                m, wrapped = rx.search(content, 0), True
-        else:
-            for mm in rx.finditer(content, 0, a):
-                if not (mm.start() == mm.end() == a):
-                    m = mm
-            if m is None:
-                for mm in rx.finditer(content):
-                    m = mm
-                wrapped = True
+            return (m, False) if m else (rx.search(content), True)
+
+        def backward():
+            m = last = None
+            for last in rx.finditer(content):
+                if last.end() <= a and not last.start() == last.end() == a:
+                    m = last
+                elif last.start() >= a and m:
+                    break
+            return (m, False) if m else (last, True)
+
+        m, wrapped = run_limited(backward if backwards else forward, seconds or SEARCH_SECONDS)
         if m is None:
             return None
         i1, i2 = li.index(m.start()), li.index(m.end())
         t.tag_remove("sel", "1.0", "end")
         t.tag_add("sel", i1, i2)
+        self.mark_selection_found()
         t.mark_set("insert", i1 if backwards else i2)
         t.see(i1)
         t.see("insert")
         self._update_curline()
         return wrapped, m.start()
 
-    def mark_all(self, rx):
+    def mark_all(self, rx, seconds=None):
         """标记全部匹配，返回各匹配起点（偏移）的列表。"""
-        t = self.text
-        t.tag_remove("found", "1.0", "end")
+        self.clear_found()
         content = self.get_content()
-        li = LineIndex(content)
-        starts = []
-        for m in rx.finditer(content):
-            if m.start() == m.end():
-                continue
-            t.tag_add("found", li.index(m.start()), li.index(m.end()))
-            starts.append(m.start())
+        spans = run_limited(lambda: [m.span() for m in rx.finditer(content) if m.start() != m.end()],
+                            seconds or SEARCH_SECONDS)
+        starts = [s for s, _ in spans]
+        self._found = (spans, starts, LineIndex(content))
+        self._mark_found(self._visible_ranges())
         return starts
 
     def clear_found(self):
+        self._found = None
         self.text.tag_remove("found", "1.0", "end")
 
     def cursor_offset(self):
@@ -575,28 +750,37 @@ class EditorTab(tk.Frame):
         t = self.text
         if not t.tag_ranges("sel"):
             return False
-        m = rx.fullmatch(t.get("sel.first", "sel.last"))
-        if not m:
+        # 在全文中匹配，这样 (?<=a)b 之类依赖前后文字的表达式也能替换
+        content = self.get_content()
+        li = LineIndex(content)
+        a, b = li.offset(t, "sel.first"), li.offset(t, "sel.last")
+        m = run_limited(lambda: rx.match(content, a), SEARCH_SECONDS)
+        if not m or m.end() != b:
             return False
         new = m.expand(repl) if regex else repl
         start = t.index("sel.first")
-        t.edit_separator()
-        t.delete("sel.first", "sel.last")
-        t.insert(start, new)
-        t.edit_separator()
-        t.mark_set("insert", f"{start}+{len(new)}c")
+        in_scope = self.selection_in_scope()
+        with self.undo_group():
+            t.delete("sel.first", "sel.last")
+            t.insert(start, new)
+        end = t.index(f"{start}+{len(new)}c")
+        if in_scope:
+            t.tag_add("scope", start, end)
+        t.mark_set("insert", end)
         return True
 
     def replace_all(self, rx, repl, regex, in_selection):
         t = self.text
-        if in_selection and t.tag_ranges("sel"):
-            a, b = t.index("sel.first"), t.index("sel.last")
-        else:
-            a, b, in_selection = "1.0", "end-1c", False
-        src = t.get(a, b)
-        new, n = rx.subn((lambda m: m.expand(repl)) if regex else (lambda m: repl), src)
+        content = self.get_content()
+        a, b = self.scope() if in_selection else ("1.0", "end-1c")
+        lo, hi = map(LineIndex(content).offset, (t, t), (a, b)) if in_selection else (0, len(content))
+        fn = (lambda m: m.expand(repl)) if regex else (lambda m: repl)
+        new, n = run_limited(lambda: sub_range(rx, fn, content, lo, hi), SEARCH_SECONDS)
         if n:
             self.replace_range(a, b, new, select=in_selection)
+            if in_selection:
+                self.set_scope(a, f"{a}+{len(new)}c")
+                self.mark_selection_found()
         return n
 
 
@@ -610,8 +794,11 @@ class FindBar(tk.Frame):
         th = app.theme
         self.visible = False
         self._live_job = None
+        self._live_move = False
         self._origin = 0
         self._hist_pos = -1
+        self.starts = []
+        self._slow = None     # 上次即时查找超时的条件，内容变化时不再自动重试
         th.paint(self, bg="panel", highlightbackground="border", highlightcolor="border")
 
         self.expand = FlatButton(self, th, th.icon("right"), self.toggle_replace, tooltip="显示 / 隐藏替换",
@@ -666,7 +853,13 @@ class FindBar(tk.Frame):
 
     def _toggled(self):
         o = self.app.find_opts
+        insel = o["insel"]
         o.update(case=self.case_btn.on, word=self.word_btn.on, regex=self.regex_btn.on, insel=self.insel_btn.on)
+        if o["insel"] != insel:
+            for tab in self.app.tabs():
+                tab.remember_scope()
+                tab.show_scope()
+            return
         self._schedule_live(0)
 
     def toggle_replace(self, show=None):
@@ -686,6 +879,10 @@ class FindBar(tk.Frame):
         tab = self.app.current_tab()
         if initial:
             self.find_var.set(initial)
+            if tab:  # 选中的文字用作查找内容，不算「选区」
+                tab.mark_selection_found()
+        elif tab:
+            tab.remember_scope()
         if not self.visible:
             self.place(relx=1.0, x=-26, y=8, anchor="ne")
             self.visible = True
@@ -705,22 +902,25 @@ class FindBar(tk.Frame):
         if tab:
             tab.clear_found()
             tab.text.focus_set()
+        for tab in self.app.tabs():
+            tab.clear_scope()
 
     def content_changed(self):
-        if self.visible and self.find_var.get():
+        if self.visible and self.find_var.get() and not (self._live_job and self._live_move):
             self._schedule_live(400, move=False)
 
     def _schedule_live(self, delay=150, move=True):
         if self._live_job:
             self.after_cancel(self._live_job)
+        self._live_move = move
         self._live_job = self.after(delay, lambda: self._live(move))
 
     def _live(self, move=True):
         """输入时即时高亮所有匹配，并选中光标之后的第一个。"""
         self._live_job = None
         app = self.app
-        app.find_opts["pattern"] = self.find_var.get()
-        app.find_opts["replace"] = self.repl_var.get()
+        self.sync_opts()
+        self.starts = []
         tab = app.current_tab()
         if not tab or not self.visible:
             return
@@ -733,24 +933,42 @@ class FindBar(tk.Frame):
             return
         rx = app.regex(quiet=True)
         if rx is None:
+            tab.clear_found()
             self.set_count("正则有误", ok=False)
             return
-        self.starts = tab.mark_all(rx)
+        if not move and rx == self._slow:
+            self.set_count("匹配超时", ok=False)
+            return
+        self._slow = None
+        try:
+            self.starts = tab.mark_all(rx, LIVE_SEARCH_SECONDS)
+            r = tab.find(rx, start=self._origin, seconds=LIVE_SEARCH_SECONDS) if move else None
+        except RegexTimeout:
+            self._slow = rx
+            self.set_count("匹配超时", ok=False)
+            return
         if not self.starts:
-            self.set_count("无结果", ok=False)
+            # ^、$ 之类只匹配位置、没有文字可以高亮
+            zero = r or rx.search(tab.get_content())
+            self.set_count("匹配空位置" if zero else "无结果", ok=bool(zero))
             return
         if move:
-            r = tab.find(rx, start=self._origin)
             if r:
                 self.update_position(r[1])
         else:
             self.set_count(f"{len(self.starts)} 处", ok=True)
 
+    def sync_opts(self):
+        self.app.find_opts["pattern"] = self.find_var.get()
+        self.app.find_opts["replace"] = self.repl_var.get()
+
     def update_position(self, start):
-        starts = getattr(self, "starts", [])
-        if starts:
-            i = bisect.bisect_left(starts, start)
-            self.set_count(f"{min(i + 1, len(starts))} / {len(starts)}", ok=True)
+        starts = self.starts
+        i = bisect.bisect_left(starts, start)
+        if i < len(starts) and starts[i] == start:
+            self.set_count(f"{i + 1} / {len(starts)}", ok=True)
+        else:  # 只匹配位置，或内容刚变化、即将重新统计
+            self.set_count("")
 
     def set_count(self, text, ok=True):
         p = self.app.theme.p
@@ -923,6 +1141,7 @@ class FontDialog(tk.Toplevel):
 class App:
     def __init__(self, root, files=(), diff=None):
         self.root = root
+        detect_wide(root)
         self.settings = load_settings()
         self.overwrite = False
         self.find_opts = {"pattern": "", "replace": "", "case": False, "regex": False,
@@ -941,7 +1160,7 @@ class App:
                 root.iconbitmap(default=ICON_PATH)  # 也会用于所有子窗口
             except tk.TclError:
                 pass
-        root.geometry(self.settings["geometry"])
+        root.geometry(visible_geometry(root, self.settings["geometry"]))
         root.minsize(640, 360)
         self.theme = Theme(root, self.settings["theme"])
         th = self.theme
@@ -1068,8 +1287,7 @@ class App:
         conv.add_command(label="转为小写", command=lambda: self.transform(str.lower))
         conv.add_command(label="全角英数 → 半角", command=lambda: self.transform(to_hankaku))
         conv.add_command(label="半角英数 → 全角", command=lambda: self.transform(to_zenkaku))
-        conv.add_command(label="制表符 → 空格", command=lambda: self.transform(
-            lambda s: s.expandtabs(int(self.settings["tab_width"]))))
+        conv.add_command(label="制表符 → 空格", command=self.tabs_to_spaces)
         em.add_cascade(label="转换选中文字", menu=conv)
         em.add_command(label="删除行尾空白", command=self.trim_trailing)
         em.add_separator()
@@ -1254,6 +1472,16 @@ class App:
             self.findbar._schedule_live(50, move=False)
         self._schedule_external_check()
 
+    def _forget_tab(self, tab):
+        """销毁标签，并清理它在主题管理和 Tcl 中的登记。"""
+        w = str(tab.text)
+        tab.destroy()
+        try:
+            self.root.tk.call("interp", "alias", "", w, "")
+        except tk.TclError:
+            pass
+        self.theme.prune()
+
     def find_tab(self, path):
         norm = os.path.normcase(os.path.abspath(path))
         for tab in self._tabs:
@@ -1336,7 +1564,9 @@ class App:
         else:
             cur = self.current_tab()
             tab = cur if cur and cur.is_pristine() else self.new_tab()
-        tab.set_loaded(path, content, enc, eol, keep_position=existing is not None)
+        tab.set_loaded(path, content, enc, eol, info["mtime"], keep_position=existing is not None)
+        tab.lossy = info["errors"]
+        tab.read_encoding = enc if encoding else None
         self.select_tab(tab)
         if line:
             tab.goto_line(line)
@@ -1361,12 +1591,17 @@ class App:
 
     def reload_tab(self, tab):
         try:
-            content, enc, eol, _ = textio.read_file(tab.path, None, self.settings["default_eol"])
+            content, enc, eol, info = textio.read_file(tab.path, tab.read_encoding, self.settings["default_eol"])
+            if info["errors"] and tab.read_encoding:
+                content, enc, eol, info = textio.read_file(tab.path, None, self.settings["default_eol"])
+                tab.read_encoding = None
         except OSError as e:
             messagebox.showerror(APP_NAME, f"无法重新加载:\n{e}", parent=self.root)
-            return
-        tab.set_loaded(tab.path, content, enc, eol, keep_position=True)
+            return False
+        tab.set_loaded(tab.path, content, enc, eol, info["mtime"], keep_position=True)
+        tab.lossy = info["errors"]
         self.update_status()
+        return True
 
     def save(self, tab=None):
         tab = tab or self.current_tab()
@@ -1395,23 +1630,60 @@ class App:
                 if not self.save(tab):
                     return
 
+    def _confirm_overwrite(self, tab, path):
+        """写回原文件之前，确认不会悄悄丢掉别人的修改或无法解码的字节。"""
+        if not tab.path or os.path.normcase(os.path.abspath(path)) != os.path.normcase(tab.path):
+            return True
+        try:
+            changed = tab.mtime is not None and os.path.getmtime(tab.path) != tab.mtime
+        except OSError:
+            changed = False  # 文件已被删除，直接重新创建
+        if changed and not messagebox.askyesno(
+                APP_NAME, f"{tab.path}\n\n文件在打开之后已被其他程序修改。\n"
+                          "用当前内容覆盖吗？（其他程序所做的修改将会丢失）",
+                default="no", icon="warning", parent=self.root):
+            return False
+        return not tab.lossy or messagebox.askyesno(
+            APP_NAME, f"「{tab.name()}」中有无法按 {textio.enc_name(tab.encoding)} 解码的字节（显示为 �）。\n"
+                      "保存后，这些字节将被替换，无法恢复。\n\n"
+                      "如果编码识别有误，请选「否」，再用「文件 → 用指定编码重新打开」。仍然保存吗？",
+            default="no", icon="warning", parent=self.root)
+
     def _write(self, tab, path):
+        if not self._confirm_overwrite(tab, path):
+            return False
         content = tab.get_content()
+        enc = tab.encoding
         while True:
             try:
-                textio.write_file(path, content, tab.encoding, tab.eol)
+                data = textio.encode(content, enc, tab.eol)
+                textio.write_bytes(path, data)
                 break
             except UnicodeEncodeError as e:
+                half = re.search("[\ud800-\udfff]", content)
+                if half:  # 不成对的 UTF-16 单元，任何编码都无法保存
+                    if not messagebox.askyesno(
+                            APP_NAME, f"第 {content.count(chr(10), 0, half.start()) + 1} 行有不完整的字符"
+                                      "（例如表情符号的一半），用任何编码都无法保存。\n换成「�」后保存吗？",
+                            parent=self.root):
+                        return False
+                    content = re.sub("[\ud800-\udfff]", "\ufffd", content)
+                    tab.replace_range("1.0", "end-1c", content)
+                    continue
                 bad = e.object[e.start:e.end][:10]
                 if not messagebox.askyesno(
-                        APP_NAME, f"编码 {textio.enc_name(tab.encoding)} 无法保存字符「{bad}」。\n"
+                        APP_NAME, f"编码 {textio.enc_name(enc)} 无法保存字符「{bad}」。\n"
                                   f"改用 UTF-8 保存吗？", parent=self.root):
                     return False
-                tab.encoding = "utf-8"
+                enc = "utf-8"
             except OSError as e:
                 messagebox.showerror(APP_NAME, f"保存失败:\n{path}\n\n{e}", parent=self.root)
                 return False
         tab.path = os.path.abspath(path)
+        tab.encoding = enc
+        tab.missing = tab.lossy = False
+        # 内容太短等原因导致自动识别不出刚保存的编码时，重新加载和对比时要指定编码
+        tab.read_encoding = None if textio.detect_encoding(data) == enc else enc
         try:
             tab.mtime = os.path.getmtime(tab.path)
         except OSError:
@@ -1434,21 +1706,16 @@ class App:
             return self.save(tab)
         return True
 
-    def close_tab(self, tab=None):
+    def close_tab(self, tab=None, confirm=True):
         tab = tab or self.current_tab()
-        if not tab or not self.confirm_close(tab):
+        if tab not in self._tabs or confirm and not self.confirm_close(tab):
             return
         idx = self._tabs.index(tab)
         self._tabs.remove(tab)
         self.tabbar.remove(tab)
-        w = str(tab.text)
         if self._current is tab:
             self._current = None
-        tab.destroy()
-        try:
-            self.root.tk.call("interp", "alias", "", w, "")
-        except tk.TclError:
-            pass
+        self._forget_tab(tab)
         if not self._tabs:
             self.new_tab()
         elif self._current is None:
@@ -1459,7 +1726,7 @@ class App:
             if tab is not keep:
                 if not self.confirm_close(tab):
                     return
-                self.close_tab(tab)
+                self.close_tab(tab, confirm=False)
 
     def exit(self):
         for tab in list(self._tabs):
@@ -1472,6 +1739,8 @@ class App:
         self.settings["font_family"] = self.font.cget("family")
         self.settings["font_size"] = self.font.cget("size")
         save_settings(self.settings)
+        for job in self.root.tk.splitlist(self.root.tk.call("after", "info")):
+            self.root.tk.call("after", "cancel", job)  # 窗口销毁后不能再触发
         self.root.destroy()
 
     def add_recent(self, path):
@@ -1529,18 +1798,28 @@ class App:
             return
         try:
             mt = os.path.getmtime(tab.path)
+        except FileNotFoundError:
+            if not tab.missing:
+                tab.missing = True
+                tab.text.edit_modified(True)  # 只剩编辑器里这一份，关闭前要提示保存
+                self.flash(f"{tab.path} 已被删除或移动，内容仍保留在编辑器中", 10000)
+            return
         except OSError:
             return
+        tab.missing = False
         if mt == tab.mtime:
             return
-        tab.mtime = mt
+        old, tab.mtime = tab.mtime, mt
         self._asking = True
         try:
             msg = f"{tab.path}\n\n文件已被其他程序修改。是否重新加载？"
             if tab.modified():
                 msg += "\n（当前未保存的修改将会丢失）"
             if messagebox.askyesno(APP_NAME, msg, parent=self.root):
-                self.reload_tab(tab)
+                if not self.reload_tab(tab):
+                    tab.mtime = old  # 没有读到新内容：之后再问，保存时也不能悄悄覆盖
+            else:
+                tab.text.edit_modified(True)  # 与磁盘上的内容已经不同
         finally:
             self._asking = False
 
@@ -1549,24 +1828,35 @@ class App:
         tab = self.current_tab()
         if tab:
             t = tab.text
-            if t.tag_ranges("sel"):
-                t.delete("sel.first", "sel.last")
-            t.insert("insert", s)
+            with tab.undo_group():
+                if t.tag_ranges("sel"):
+                    t.delete("sel.first", "sel.last")
+                t.insert("insert", s)
             t.see("insert")
 
     def transform(self, fn):
         tab = self.current_tab()
         if tab and not tab.transform_selection(fn):
-            self.flash("请先选中要转换的文字")
-            self.root.bell()
+            self._need_selection()
+
+    def tabs_to_spaces(self):
+        tab = self.current_tab()
+        if tab and not tab.tabs_to_spaces(int(self.settings["tab_width"])):
+            self._need_selection()
+
+    def _need_selection(self):
+        self.flash("请先选中要转换的文字")
+        self.root.bell()
 
     def trim_trailing(self):
         tab = self.current_tab()
         if not tab:
             return
-        new, n = re.subn(r"[ \t　]+$", "", tab.get_content(), flags=re.MULTILINE)
+        old = tab.get_content().split("\n")
+        new = [line.rstrip(" \t　") for line in old]
+        n = sum(1 for a, b in zip(old, new) if a != b)
         if n:
-            tab.replace_range("1.0", "end-1c", new)
+            tab.replace_range("1.0", "end-1c", "\n".join(new))
         self.flash(f"已删除 {n} 行的行尾空白")
 
     def toggle_overwrite(self):
@@ -1612,8 +1902,7 @@ class App:
         if not tab:
             return
         if self.findbar.visible:
-            self.find_opts["pattern"] = self.findbar.find_var.get()
-            self.find_opts["replace"] = self.findbar.repl_var.get()
+            self.findbar.sync_opts()
         if not self.find_opts["pattern"]:
             self.show_find()
             return
@@ -1621,7 +1910,11 @@ class App:
         if rx is None:
             return
         self.remember_search()
-        r = tab.find(rx, backwards)
+        try:
+            r = tab.find(rx, backwards)
+        except RegexTimeout:
+            self._search_timeout()
+            return
         if r is None:
             self.flash(f"未找到「{self.find_opts['pattern']}」")
             self.findbar.set_count("无结果", ok=False)
@@ -1632,31 +1925,63 @@ class App:
         if self.findbar.visible:
             self.findbar.update_position(start)
 
-    def replace_one(self):
+    def _search_timeout(self):
+        self.flash("匹配耗时过长，已中止。请简化正则表达式，避免 (a+)+ 之类的嵌套重复", 8000)
+        self.findbar.set_count("匹配超时", ok=False)
+        self.root.bell()
+
+    def _replace_target(self):
+        """替换前的准备。返回 (标签, 正则)；条件不足时返回 (None, None)。"""
         tab = self.current_tab()
-        self.find_opts["replace"] = self.findbar.repl_var.get()
+        self.findbar.sync_opts()
         rx = self.regex()
         if not tab or rx is None:
+            return None, None
+        if self.find_opts["insel"]:
+            tab.remember_scope()
+            if not tab.scope():
+                self.flash("「选区」已打开，请先选中要替换的范围")
+                self.root.bell()
+                return None, None
+        return tab, rx
+
+    def replace_one(self):
+        tab, rx = self._replace_target()
+        if not tab:
             return
+        insel = self.find_opts["insel"]
+        if insel and not tab.selection_in_scope():
+            a, b = tab.scope()
+            if tab.text.compare("insert", "<", a) or tab.text.compare("insert", ">", b):
+                tab.text.tag_remove("sel", "1.0", "end")
+                tab.text.mark_set("insert", a)
+        done = False
         try:
-            done = tab.replace_current(rx, self.find_opts["replace"], self.find_opts["regex"])
+            if not insel or tab.selection_in_scope():
+                done = tab.replace_current(rx, self.find_opts["replace"], self.find_opts["regex"])
         except (re.error, IndexError) as e:
             self.flash(f"替换文字有误: {e}")
             return
+        except RegexTimeout:
+            self._search_timeout()
+            return
         self.find_next()
-        if done:
+        if insel and tab.text.tag_ranges("sel") and not tab.selection_in_scope():
+            self.flash("已替换 1 处，选区内没有更多匹配" if done else "选区内没有更多匹配")
+        elif done:
             self.flash("已替换 1 处")
 
     def replace_all(self):
-        tab = self.current_tab()
-        self.find_opts["replace"] = self.findbar.repl_var.get()
-        rx = self.regex()
-        if not tab or rx is None:
+        tab, rx = self._replace_target()
+        if not tab:
             return
         try:
             n = tab.replace_all(rx, self.find_opts["replace"], self.find_opts["regex"], self.find_opts["insel"])
         except (re.error, IndexError) as e:
             self.flash(f"替换文字有误: {e}")
+            return
+        except RegexTimeout:
+            self._search_timeout()
             return
         self.flash(f"已替换 {n} 处" if n else f"未找到「{self.find_opts['pattern']}」")
         self.findbar.set_count(f"已替换 {n} 处" if n else "无结果", ok=bool(n))
@@ -1733,7 +2058,7 @@ class App:
         if not tab or not tab.path:
             messagebox.showinfo(APP_NAME, "当前标签还没有保存到文件。", parent=self.root)
             return None
-        return DiffWindow(self, Source(path=tab.path, label=f"{tab.path}（磁盘上的版本）"),
+        return DiffWindow(self, Source(path=tab.path, label=f"{tab.path}（磁盘上的版本）", encoding=tab.read_encoding),
                           tab.as_source(force_buffer=True))
 
     def _fill_diff_tabs(self):

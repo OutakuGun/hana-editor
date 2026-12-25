@@ -81,6 +81,7 @@ main { position: relative; flex: 1; min-height: 0; background: var(--ed); }
 #gutter { position: relative; flex: none; width: 56px; overflow: hidden; background: var(--ed); font: var(--fs)/var(--lh) var(--mono); color: var(--gut); user-select: none; cursor: default; }
 #gutter .n { position: absolute; left: 0; right: 0; height: var(--lh); padding-right: 14px; text-align: right; }
 #gutter .n.cur { color: var(--gut-cur); background: var(--curline); }
+#gutter .n.sc { box-shadow: inset -2px 0 var(--accent); }
 #gutter .n.cur::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent); }
 #area { position: relative; flex: 1; min-width: 0; overflow: hidden; }
 #curline { position: absolute; left: 0; right: 0; height: var(--lh); background: var(--curline); display: none; pointer-events: none; }
@@ -369,27 +370,64 @@ const ENC = {
   "iso-2022-jp": { name: "JIS", label: "iso-2022-jp" },
   "utf-16le": { name: "UTF-16 LE", label: "utf-16le" },
   "utf-16be": { name: "UTF-16 BE", label: "utf-16be" },
+  "utf-16le-nobom": { name: "UTF-16 LE (无 BOM)", label: "utf-16le" },
+  "utf-16be-nobom": { name: "UTF-16 BE (无 BOM)", label: "utf-16be" },
   "gb18030": { name: "GB18030", label: "gb18030" },
   "big5": { name: "Big5", label: "big5" },
   "windows-1252": { name: "Latin-1", label: "windows-1252" },
 };
 const ENC_ORDER = Object.keys(ENC);
 const EOL_NAMES = { "\r\n": "CRLF", "\n": "LF", "\r": "CR" };
-const CANDIDATES = ["shift_jis", "gb18030", "euc-jp", "big5"];
-const RE_KANA = /[\u3041-\u30FF]/g, RE_CJK = /[\u4E00-\u9FFF]/g, RE_PUNCT = /[\u3000-\u303F\uFF01-\uFF5E]/g,
-  RE_HALF = /[\uFF61-\uFF9F]/g, RE_RARE = /[\u0080-\u024F\u3400-\u4DBF\uAC00-\uD7AF]/g, RE_BAD = /[\uFFFD\uE000-\uF8FF]/g;
+// 同一编码的"有 BOM / 无 BOM"两种形式，按文件实际内容归类，保存时原样写回
+const BOMS = { "utf-8-bom": [0xEF, 0xBB, 0xBF], "utf-16le": [0xFF, 0xFE], "utf-16be": [0xFE, 0xFF] };
+const WITH_BOM = { "utf-8": "utf-8-bom", "utf-16le-nobom": "utf-16le", "utf-16be-nobom": "utf-16be" };
+const WITHOUT_BOM = Object.fromEntries(Object.entries(WITH_BOM).map(([k, v]) => [v, k]));
+const hasBom = (b, key) => BOMS[key].every((x, i) => b[i] === x);
+const CANDIDATES = ["utf-8", "shift_jis", "gb18030", "euc-jp", "big5", "windows-1252"];
+const SAMPLE_SIZE = 65536;
+const RE_KANA = /[\u3041-\u30FF]/g, RE_CJK = /[\u4E00-\u9FFF]/g,
+  RE_PUNCT = /[\u3000-\u303F\uFF01-\uFF5E\u2460-\u2473\u3231\u2015\u2025\u2026]/g,
+  RE_HALF = /[\uFF61-\uFF9F]/g, RE_RARE = /[\u0080-\u024F\u3400-\u4DBF\uAC00-\uD7AF]/g, RE_BAD = /[\uFFFD\uE000-\uF8FF]/g,
+  RE_HIGH_RUN = /[^\x00-\x7F]+/g,
+  RE_LATIN = /^[\u00A0\u00A1\u00A3\u00A7\u00A9\u00AB\u00AE\u00B0-\u00B7\u00BA\u00BB\u00BF-\u00FF\u2013\u2014\u2018\u2019\u201C\u201D\u2022\u2026\u20AC\u2122]{1,2}$/;
 const countRe = (s, re) => (s.match(re) || []).length;
-function score(s) {
-  return 2 * countRe(s, RE_KANA) + countRe(s, RE_CJK) + countRe(s, RE_PUNCT)
+// 该编码的一级汉字（常用字）。用错误的编码解读时，得到的多是不常用的字
+const COMMON = {};
+function commonKanji(key) {
+  const [label, first, last] = { "gb18030": ["gb18030", 0xB0A1, 0xD7F9], "big5": ["big5", 0xA440, 0xC67E] }[key] || ["euc-jp", 0xB0A1, 0xCFD3];
+  if (!COMMON[label]) {
+    const bytes = [];
+    for (let v = first; v <= last; v++) { const lo = v & 0xFF; if (lo >= (label === "big5" ? 0x40 : 0xA1) && lo <= 0xFE && !(lo >= 0x7F && lo <= 0xA0)) bytes.push(v >> 8, lo); }
+    COMMON[label] = new Set(new TextDecoder(label).decode(new Uint8Array(bytes)));
+  }
+  return COMMON[label];
+}
+function score(s, key) {
+  if (key === "windows-1252") {  // 西文的重音字母通常单独出现在 ASCII 字母之间，不会连成一长串
+    let n = 0;
+    for (const r of s.match(RE_HIGH_RUN) || []) n -= (RE_LATIN.test(r) ? 0.25 : 3) * r.length;
+    return n;
+  }
+  const cjk = s.match(RE_CJK) || [];
+  let common = cjk.length;
+  if (key !== "utf-8") { const t = commonKanji(key); common = 0; for (const ch of cjk) if (t.has(ch)) common++; }
+  return 2 * countRe(s, RE_KANA) + common - (cjk.length - common) + countRe(s, RE_PUNCT)
     - countRe(s, RE_HALF) - countRe(s, RE_RARE) - 10 * countRe(s, RE_BAD);
 }
 function looksUtf16(b) {
   const n = Math.min(b.length, 8192) >> 1;
   if (n < 4) return null;
+  // 英文文本看 0 字节的分布，日文 / 中文文本则试着解码
   let zo = 0, ze = 0;
   for (let i = 0; i < n; i++) { if (b[2 * i] === 0) ze++; if (b[2 * i + 1] === 0) zo++; }
-  if (zo / n > 0.3 && ze / n < 0.05) return "utf-16le";
-  if (ze / n > 0.3 && zo / n < 0.05) return "utf-16be";
+  if (!zo && !ze) return null;
+  if (zo / n > 0.3 && ze / n < 0.05) return "utf-16le-nobom";
+  if (ze / n > 0.3 && zo / n < 0.05) return "utf-16be-nobom";
+  if (b.length % 2 === 0) for (const key of ["utf-16le-nobom", "utf-16be-nobom"]) {
+    const s = new TextDecoder(ENC[key].label).decode(b.subarray(0, 2 * n), { stream: true });
+    if (/[\x00-\x08\x0E-\x1F\uFFFD\uE000-\uF8FF]/.test(s)) continue;
+    if (countRe(s, RE_KANA) + countRe(s, RE_CJK) + countRe(s, RE_PUNCT) > s.length * 0.5) return key;
+  }
   return null;
 }
 function detectEncoding(b) {
@@ -399,32 +437,43 @@ function detectEncoding(b) {
   if (!b.length) return "utf-8";
   const u16 = looksUtf16(b);
   if (u16) return u16;
-  let ascii = true;
-  for (let i = 0; i < b.length; i++) if (b[i] > 0x7F) { ascii = false; break; }
-  if (ascii) {
-    for (let i = 0; i + 2 < b.length; i++) if (b[i] === 0x1B && b[i + 1] === 0x24 && (b[i + 2] === 0x42 || b[i + 2] === 0x40)) return "iso-2022-jp";
+  let first = 0;
+  while (first < b.length && b[first] <= 0x7F) first++;
+  if (first === b.length) {
+    for (let i = 0; i + 2 < b.length; i++) if (b[i] === 0x1B && (b[i + 1] === 0x24 && (b[i + 2] === 0x42 || b[i + 2] === 0x40) || b[i + 1] === 0x28 && b[i + 2] === 0x49)) return "iso-2022-jp";
     return "utf-8";
   }
   try { new TextDecoder("utf-8", { fatal: true }).decode(b); return "utf-8"; } catch (e) { /* 不是 UTF-8 */ }
-  const sample = b.subarray(0, 65536);
+  // 取第一个非 ASCII 字节所在行开始的一段（大文件的开头可能全是英文）
+  let start = b.lastIndexOf(10, first) + 1;
+  if (first - start > SAMPLE_SIZE / 2) start = first;
+  let sample = b.subarray(start, start + SAMPLE_SIZE);
+  if (start + SAMPLE_SIZE < b.length) {  // 去掉末尾可能被截断的半个字符
+    const cut = Math.max(sample.lastIndexOf(10), sample.lastIndexOf(32)) + 1;
+    if (cut > sample.length / 2) sample = sample.subarray(0, cut);
+  }
   const res = CANDIDATES.map((k, order) => {
     const s = new TextDecoder(ENC[k].label).decode(sample);
-    return { k, order, s, sc: score(s) };
+    return { k, order, s, sc: score(s, k) };
   }).sort((x, y) => y.sc - x.sc || x.order - y.order);
   const best = res[0];
   if (best.k === "gb18030") {  // GB2312 与 EUC-JP 字节范围重叠，靠假名比例区分
     const ej = res.find(r => r.k === "euc-jp");
-    if (ej && ej.sc === best.sc) {
-      let non = 0; for (const ch of best.s) if (ch.charCodeAt(0) > 0x7F) non++;
-      if (countRe(best.s, RE_KANA) / (non || 1) > 0.05) return "euc-jp";
+    if (ej && !ej.s.includes("\uFFFD")) {
+      let non = 0; for (const ch of ej.s) if (ch.charCodeAt(0) > 0x7F) non++;
+      if (countRe(ej.s, RE_KANA) / (non || 1) > 0.05) return "euc-jp";
     }
   }
   return best.k;
 }
+// 返回实际的编码 key：有没有 BOM 以文件内容为准
 function decodeBytes(b, key) {
+  if (BOMS[key] && !hasBom(b, key)) key = WITHOUT_BOM[key];
+  else if (WITH_BOM[key] && hasBom(b, WITH_BOM[key])) key = WITH_BOM[key];
+  if (BOMS[key]) b = b.subarray(BOMS[key].length);
   const label = ENC[key].label;
-  try { return { text: new TextDecoder(label, { fatal: true }).decode(b), errors: false }; }
-  catch (e) { return { text: new TextDecoder(label).decode(b), errors: true }; }
+  try { return { text: new TextDecoder(label, { fatal: true, ignoreBOM: true }).decode(b), key, errors: false }; }
+  catch (e) { return { text: new TextDecoder(label, { ignoreBOM: true }).decode(b), key, errors: true }; }
 }
 function isBinary(b) {
   const n = Math.min(b.length, 8192);
@@ -446,15 +495,14 @@ function detectEol(s) {
 
 // 编码表：用浏览器自带的解码器反向生成（打开一次后缓存）
 const TABLES = {};
-function buildDbcs(label, leads, trails) {
+function buildDbcs(label, leads, trails, map = new Map(), prefix = []) {
   const bytes = [];
-  for (const l of leads) for (const t of trails) bytes.push(l, t, 10);
+  for (const l of leads) for (const t of trails) bytes.push(...prefix, l, t, 10);
   const segs = new TextDecoder(label).decode(new Uint8Array(bytes)).split("\n");
-  const map = new Map();
   let k = 0;
   for (const l of leads) for (const t of trails) {
     const s = segs[k++];
-    if (s && s.length <= 2 && !s.includes("\uFFFD") && s.codePointAt(0) >= 0x80 && [...s].length === 1 && !map.has(s)) map.set(s, [l, t]);
+    if (s && s.length <= 2 && !s.includes("\uFFFD") && s.codePointAt(0) >= 0x80 && [...s].length === 1 && !map.has(s)) map.set(s, [...prefix, l, t]);
   }
   return map;
 }
@@ -466,6 +514,7 @@ function table(key) {
     m = buildDbcs("shift_jis", [...range(0x81, 0x9F), ...range(0xE0, 0xEC), ...range(0xEF, 0xFC), 0xED, 0xEE], [...range(0x40, 0x7E), ...range(0x80, 0xFC)]);
   } else if (key === "euc-jp") {
     m = buildDbcs("euc-jp", range(0xA1, 0xFE), range(0xA1, 0xFE));
+    buildDbcs("euc-jp", range(0xA1, 0xFE), range(0xA1, 0xFE), m, [0x8F]);  // JIS X 0212 补充汉字
   } else if (key === "gb18030") {
     m = buildDbcs("gb18030", range(0x81, 0xFE), [...range(0x40, 0x7E), ...range(0x80, 0xFE)]);
     const bytes = [], seqs = [];
@@ -489,33 +538,32 @@ class Bytes {
 class EncodeError extends Error { constructor(ch, index) { super("unencodable"); this.ch = ch; this.index = index; } }
 function encodeText(text, key) {
   if (key === "utf-8") return new TextEncoder().encode(text);
-  if (key === "utf-8-bom") { const b = new TextEncoder().encode(text); const r = new Uint8Array(b.length + 3); r.set([0xEF, 0xBB, 0xBF]); r.set(b, 3); return r; }
-  if (key === "utf-16le" || key === "utf-16be") {
-    const r = new Uint8Array(text.length * 2 + 2), le = key === "utf-16le";
-    r[0] = le ? 0xFF : 0xFE; r[1] = le ? 0xFE : 0xFF;
-    for (let i = 0; i < text.length; i++) { const c = text.charCodeAt(i); r[2 + 2 * i + (le ? 0 : 1)] = c & 0xFF; r[2 + 2 * i + (le ? 1 : 0)] = c >> 8; }
+  if (key === "utf-8-bom") { const b = new TextEncoder().encode(text); const r = new Uint8Array(b.length + 3); r.set(BOMS[key]); r.set(b, 3); return r; }
+  if (key.startsWith("utf-16")) {
+    const bom = BOMS[key] || [], n = bom.length, le = key.startsWith("utf-16le");
+    const r = new Uint8Array(text.length * 2 + n);
+    r.set(bom);
+    for (let i = 0; i < text.length; i++) { const c = text.charCodeAt(i); r[n + 2 * i + (le ? 0 : 1)] = c & 0xFF; r[n + 2 * i + (le ? 1 : 0)] = c >> 8; }
     return r;
   }
   const out = new Bytes(text.length * 2);
   const jis = key === "iso-2022-jp";
   const m = table(jis ? "euc-jp" : key);
-  let mode = 0, idx = 0;  // ISO-2022-JP: 0=ASCII 1=JIS X 0208
+  const ESC = [[0x1B, 0x28, 0x42], [0x1B, 0x24, 0x42], [0x1B, 0x28, 0x49]];
+  let mode = 0, idx = 0;  // ISO-2022-JP: 0=ASCII 1=JIS X 0208 2=半角片假名
+  const shift = v => { if (mode !== v) { out.push(...ESC[v]); mode = v; } };
   for (const ch of text) {
-    let cp = ch.codePointAt(0);
+    const cp = ch.codePointAt(0);
     const at = idx; idx += ch.length;
-    if (key === "shift_jis" || key === "euc-jp" || jis) {
-      if (cp === 0xA5) cp = 0x5C; else if (cp === 0x203E) cp = 0x7E;
-    }
-    if (cp < 0x80) {
-      if (jis && mode) { out.push(0x1B, 0x28, 0x42); mode = 0; }
-      out.push(cp); continue;
-    }
+    if (cp < 0x80) { if (jis) shift(0); out.push(cp); continue; }
     if (cp >= 0xFF61 && cp <= 0xFF9F) {
       if (key === "shift_jis") { out.push(cp - 0xFF61 + 0xA1); continue; }
       if (key === "euc-jp") { out.push(0x8E, cp - 0xFF61 + 0xA1); continue; }
+      if (jis) { shift(2); out.push(cp - 0xFF61 + 0x21); continue; }
     }
     let c = ch;
-    if ((key === "shift_jis" || key === "euc-jp" || jis) && cp === 0x2212) c = "－";
+    // 这两对字符在 JIS 中是同一个字，Windows 解码为后者
+    if (key === "shift_jis" || key === "euc-jp" || jis) c = { "\u2212": "\uFF0D", "\u301C": "\uFF5E" }[ch] || ch;
     let b = m.get(c);
     if (!b && key === "gb18030" && cp >= 0x10000) {
       let lin = cp - 0x10000;
@@ -523,73 +571,120 @@ function encodeText(text, key) {
       b = [0x90 + aa, 0x30 + bb, 0x81 + cc, 0x30 + d];
     }
     if (!b || (jis && (b.length !== 2 || b[0] < 0xA1))) throw new EncodeError(ch, at);
-    if (jis) { if (!mode) { out.push(0x1B, 0x24, 0x42); mode = 1; } out.push(b[0] - 0x80, b[1] - 0x80); }
+    if (jis) { shift(1); out.push(b[0] - 0x80, b[1] - 0x80); }
     else out.push(...b);
   }
-  if (jis && mode) out.push(0x1B, 0x28, 0x42);
+  if (jis) shift(0);
   return out.out();
 }
 
 /* ======================================================================
  * 文件对比算法
  * ==================================================================== */
-// Myers O(ND)，返回相同元素的配对下标；超过 maxD 时返回 null
-function myers(a, b, maxD) {
+// Myers O(ND)，返回相同元素的配对下标；超过 maxD 时返回 null；partial 为真时返回走得最远的部分结果
+function myers(a, b, maxD, partial = false) {
   const n = a.length, m = b.length, max = n + m, off = max + 1;
   const v = new Int32Array(2 * max + 3);
   const trace = [];
+  const backtrack = (cx, cy, d) => {
+    const pi = [], pj = [], ex = cx, ey = cy;
+    for (let dd = d; dd >= 0; dd--) {
+      const t = trace[dd], base = dd + 1, kk = cx - cy;
+      const pk = (kk === -dd || (kk !== dd && t[kk - 1 + base] < t[kk + 1 + base])) ? kk + 1 : kk - 1;
+      const px = t[pk + base], py = px - pk;
+      while (cx > px && cy > py && cx > 0 && cy > 0) { cx--; cy--; pi.push(cx); pj.push(cy); }
+      cx = px; cy = py;
+    }
+    return { pi: pi.reverse(), pj: pj.reverse(), ex, ey };
+  };
   for (let d = 0; d <= max; d++) {
-    if (d > maxD) return null;
+    if (d > maxD) {
+      if (!partial) return null;
+      let bx = 0, by = 0;
+      for (let k = -maxD; k <= maxD; k += 2) { const x = v[off + k], y = x - k; if (x <= n && y >= 0 && y <= m && x + y > bx + by) { bx = x; by = y; } }
+      return backtrack(bx, by, maxD);
+    }
     trace.push(v.slice(off - d - 1, off + d + 2));
     for (let k = -d; k <= d; k += 2) {
       let x = (k === -d || (k !== d && v[off + k - 1] < v[off + k + 1])) ? v[off + k + 1] : v[off + k - 1] + 1;
       let y = x - k;
       while (x < n && y < m && a[x] === b[y]) { x++; y++; }
       v[off + k] = x;
-      if (x >= n && y >= m) {
-        const pi = [], pj = [];
-        let cx = n, cy = m;
-        for (let dd = d; dd >= 0; dd--) {
-          const t = trace[dd], base = dd + 1, kk = cx - cy;
-          const pk = (kk === -dd || (kk !== dd && t[kk - 1 + base] < t[kk + 1 + base])) ? kk + 1 : kk - 1;
-          const px = t[pk + base], py = px - pk;
-          while (cx > px && cy > py && cx > 0 && cy > 0) { cx--; cy--; pi.push(cx); pj.push(cy); }
-          cx = px; cy = py;
-        }
-        return { pi: pi.reverse(), pj: pj.reverse() };
-      }
+      if (x >= n && y >= m) return backtrack(n, m, d);
     }
   }
-  return { pi: [], pj: [] };
+  return { pi: [], pj: [], ex: n, ey: m };
 }
-function diffOpcodes(a, b) {
+function commonEnds(a, b) {
   const n = a.length, m = b.length;
   let p = 0; while (p < n && p < m && a[p] === b[p]) p++;
   let s = 0; while (s < n - p && s < m - p && a[n - 1 - s] === b[m - 1 - s]) s++;
-  const ops = [];
-  if (p) ops.push(["equal", 0, p, 0, p]);
-  const A = a.slice(p, n - s), B = b.slice(p, m - s);
-  if (A.length || B.length) {
-    const r = (A.length && B.length) ? myers(A, B, 2500) : { pi: [], pj: [] };
-    if (!r) ops.push(["replace", p, n - s, p, m - s]);
-    else {
-      let i = 0, j = 0;
-      for (let t = 0; t <= r.pi.length; t++) {
-        const x = t < r.pi.length ? r.pi[t] : A.length, y = t < r.pj.length ? r.pj[t] : B.length;
-        if (x > i || y > j) ops.push([x > i && y > j ? "replace" : x > i ? "delete" : "insert", i + p, x + p, j + p, y + p]);
-        if (t < r.pi.length) {
-          const last = ops[ops.length - 1];
-          if (last && last[0] === "equal" && last[2] === x + p && last[4] === y + p) { last[2]++; last[4]++; }
-          else ops.push(["equal", x + p, x + p + 1, y + p, y + p + 1]);
+  return [p, s];
+}
+// 两边都只出现一次的相同行，取其中顺序一致的最长一组 (patience diff)
+function uniqueAnchors(a, b) {
+  const count = arr => { const c = new Map(); for (const x of arr) c.set(x, (c.get(x) || 0) + 1); return c; };
+  const ca = count(a), cb = count(b), where = new Map();
+  b.forEach((x, j) => { if (cb.get(x) === 1) where.set(x, j); });
+  const tj = [], tl = [], links = [];
+  a.forEach((x, i) => {
+    if (ca.get(x) !== 1 || !where.has(x)) return;
+    const j = where.get(x), k = lowerBound(tj, j);
+    links.push([i, j, k ? tl[k - 1] : -1]);
+    tj[k] = j; tl[k] = links.length - 1;
+  });
+  const out = [];
+  for (let at = tl.length ? tl[tl.length - 1] : -1; at >= 0; at = links[at][2]) out.push([links[at][0], links[at][1]]);
+  return out.reverse();
+}
+// 返回相同行的 [左下标, 右下标]。大文件先用唯一的行切开，再逐段比较
+const MYERS_MAX_D = 1200, MYERS_ROUNDS = 40;
+function matchLines(a, b, depth = 0) {
+  const [p, s] = commonEnds(a, b), n = a.length - s, m = b.length - s, out = [];
+  for (let k = 0; k < p; k++) out.push([k, k]);
+  const A = a.slice(p, n), B = b.slice(p, m);
+  if (A.length && B.length) {
+    if (A.length + B.length <= MYERS_MAX_D) {
+      const r = myers(A, B, Infinity);
+      r.pi.forEach((x, t) => out.push([x + p, r.pj[t] + p]));
+    } else {
+      const anchors = depth < 20 ? uniqueAnchors(A, B) : [];
+      if (anchors.length) {
+        let i0 = 0, j0 = 0;
+        for (const [i, j] of [...anchors, [A.length, B.length]]) {
+          for (const [x, y] of matchLines(A.slice(i0, i), B.slice(j0, j), depth + 1)) out.push([x + i0 + p, y + j0 + p]);
+          if (i < A.length) out.push([i + p, j + p]);
+          i0 = i + 1; j0 = j + 1;
         }
-        i = x + 1; j = y + 1;
+      } else {
+        // 只在一边出现的行不可能配对，先去掉；差异太多时分几轮继续
+        const sa = new Set(A), sb = new Set(B), ia = [], ib = [];
+        A.forEach((x, i) => { if (sb.has(x)) ia.push(i); });
+        B.forEach((x, j) => { if (sa.has(x)) ib.push(j); });
+        const ka = ia.map(i => A[i]), kb = ib.map(j => B[j]);
+        for (let i = 0, j = 0, t = 0; t < MYERS_ROUNDS && i < ka.length && j < kb.length; t++) {
+          const r = myers(ka.slice(i), kb.slice(j), MYERS_MAX_D, true);
+          r.pi.forEach((x, q) => out.push([ia[x + i] + p, ib[r.pj[q] + j] + p]));
+          i += r.ex; j += r.ey;
+        }
       }
     }
   }
-  if (s) {
-    const last = ops[ops.length - 1];
-    if (last && last[0] === "equal" && last[2] === n - s) { last[2] = n; last[4] = m; }
-    else ops.push(["equal", n - s, n, m - s, m]);
+  for (let k = 0; k < s; k++) out.push([n + k, m + k]);
+  return out;
+}
+function diffOpcodes(a, b) {
+  a = Array.from(a); b = Array.from(b);
+  const ops = [];
+  let i = 0, j = 0;
+  for (const [x, y] of [...matchLines(a, b), [a.length, b.length]]) {
+    if (x > i || y > j) ops.push([x > i && y > j ? "replace" : x > i ? "delete" : "insert", i, x, j, y]);
+    if (x < a.length) {
+      const last = ops[ops.length - 1];
+      if (last && last[0] === "equal" && last[2] === x && last[4] === y) { last[2]++; last[4]++; }
+      else ops.push(["equal", x, x + 1, y, y + 1]);
+    }
+    i = x + 1; j = y + 1;
   }
   return ops;
 }
@@ -609,7 +704,8 @@ function similar(x, y) {
 }
 function alignBlock(a, b) {
   const n = a.length, m = b.length, anchors = [];
-  if (n * m > 1 && n * m <= 4000) {
+  const la = a.reduce((t, x) => t + x.length, 0), lb = b.reduce((t, x) => t + x.length, 0);
+  if (n * m > 1 && n * m <= 4000 && la * m + lb * n <= 3000000) {  // 行太长时直接按位置并排，避免卡住
     const sim = a.map(x => b.map(y => similar(x, y)));
     const dp = Array.from({ length: n + 1 }, () => new Float64Array(m + 1));
     for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) {
@@ -635,26 +731,80 @@ function alignBlock(a, b) {
   return pairs;
 }
 function charSpans(la, lb) {
-  if (la.length > 3000 || lb.length > 3000) return null;
-  const r = myers(codes(la), codes(lb), 800);
-  if (!r || 2 * r.pi.length / ((la.length + lb.length) || 1) < 0.3) return null;
+  const [p, s] = commonEnds(la, lb), total = (la.length + lb.length) || 1;
+  const ma = la.slice(p, la.length - s), mb = lb.slice(p, lb.length - s);
+  const r = Math.max(ma.length, mb.length) > 3000 ? null : myers(codes(ma), codes(mb), 800);
+  if (2 * (p + s + (r ? r.pi.length : 0)) / total < 0.3) return null;
   const L = [], R = [];
-  let i = 0, j = 0;
-  for (let t = 0; t <= r.pi.length; t++) {
-    const x = t < r.pi.length ? r.pi[t] : la.length, y = t < r.pj.length ? r.pj[t] : lb.length;
-    if (x > i) L.push([i, x]);
-    if (y > j) R.push([j, y]);
-    i = x + 1; j = y + 1;
+  if (r) {
+    let i = 0, j = 0;
+    for (let t = 0; t <= r.pi.length; t++) {
+      const x = t < r.pi.length ? r.pi[t] : ma.length, y = t < r.pj.length ? r.pj[t] : mb.length;
+      if (x > i) L.push([i + p, x + p]);
+      if (y > j) R.push([j + p, y + p]);
+      i = x + 1; j = y + 1;
+    }
+  } else { if (ma.length) L.push([p, p + ma.length]); if (mb.length) R.push([p, p + mb.length]); }
+  return [wholeChars(la, L), wholeChars(lb, R)];
+}
+// 😀 和 😁 只有后半个 UTF-16 单元不同，标记时要扩大到整个字符
+function wholeChars(s, spans) {
+  const high = i => { const c = s.charCodeAt(i); return c >= 0xD800 && c < 0xDC00; }, low = i => { const c = s.charCodeAt(i); return c >= 0xDC00 && c < 0xE000; };
+  const out = [];
+  for (let [x, y] of spans) {
+    if (x > 0 && low(x) && high(x - 1)) x--;
+    if (y < s.length && high(y - 1) && low(y)) y++;
+    const last = out[out.length - 1];
+    if (last && x <= last[1]) last[1] = Math.max(last[1], y); else out.push([x, y]);
   }
-  return [L, R];
+  return out;
+}
+// 生成可供 patch / git apply 使用的 unified diff，内容相同时返回 ""
+// 文字以 \n 换行；eol 是所针对的文件实际使用的换行符，写在补丁的每一行内容之后
+function unifiedDiff(textA, textB, labelA, labelB, context = 3, eol = "\n") {
+  const [a, b] = [textA, textB].map(t => { const l = splitLines(t), last = l.length - 1; return l.map((x, i) => x + (i === last && !t.endsWith("\n") ? "\n\\ No newline at end of file" : eol.slice(0, -1))); });
+  const ids = new Map(), id = x => { let v = ids.get(x); if (v === undefined) ids.set(x, v = ids.size); return v; };
+  const ops = diffOpcodes(a.map(id), b.map(id)), groups = [];
+  let g = [];
+  ops.forEach(([tag, i1, i2, j1, j2], k) => {
+    if (tag !== "equal") { g.push([tag, i1, i2, j1, j2]); return; }
+    const last = k === ops.length - 1;
+    if (g.length) {
+      if (!last && i2 - i1 <= 2 * context) { g.push([tag, i1, i2, j1, j2]); return; }
+      const n = Math.min(i2 - i1, context);
+      g.push([tag, i1, i1 + n, j1, j1 + n]); groups.push(g); g = [];
+    }
+    if (!last) { const n = Math.min(i2 - i1, context); g.push([tag, i2 - n, i2, j2 - n, j2]); }
+  });
+  if (g.length) groups.push(g);
+  if (!groups.length) return "";
+  const head = (p, l) => `${p} ${l}${l.includes(" ") && !l.includes("\t") ? "\t" : ""}\n`;
+  const span = (s, e) => e - s === 1 ? `${s + 1}` : `${e > s ? s + 1 : s},${e - s}`;
+  const out = [head("---", labelA), head("+++", labelB)];
+  for (const gr of groups) {
+    const f = gr[0], l = gr[gr.length - 1];
+    out.push(`@@ -${span(f[1], l[2])} +${span(f[3], l[4])} @@\n`);
+    for (const [tag, i1, i2, j1, j2] of gr) {
+      if (tag === "equal") { for (let i = i1; i < i2; i++) out.push(" " + a[i] + "\n"); continue; }
+      for (let i = i1; i < i2; i++) out.push("-" + a[i] + "\n");
+      for (let j = j1; j < j2; j++) out.push("+" + b[j] + "\n");
+    }
+  }
+  return out.join("");
 }
 function splitLines(t) { if (!t) return []; const l = t.split("\n"); if (l[l.length - 1] === "") l.pop(); return l; }
 
 /* ======================================================================
  * 设置与状态
  * ==================================================================== */
-const S = Object.assign({ theme: document.documentElement.dataset.theme === "light" ? "light" : "dark", fontSize: 14, tabWidth: 4,
-  lineNumbers: true, curLine: true, zenkaku: true, defaultEncoding: "utf-8", defaultEol: "\r\n" }, store.get("settings", {}));
+const isEnc = v => ENC_ORDER.includes(v), isEol = v => typeof v === "string" && Object.hasOwn(EOL_NAMES, v);
+const S = { theme: document.documentElement.dataset.theme === "light" ? "light" : "dark", fontSize: 14, tabWidth: 4,
+  lineNumbers: true, curLine: true, zenkaku: true, defaultEncoding: "utf-8", defaultEol: "\r\n" };
+(function loadSettings() {  // 只接受类型和范围正确的项，其余沿用默认值
+  const isInt = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi, data = Object(store.get("settings", {}));
+  const checks = { theme: v => v === "dark" || v === "light", fontSize: v => isInt(v, 8, 40), tabWidth: v => isInt(v, 1, 32), defaultEncoding: isEnc, defaultEol: isEol };
+  for (const k of Object.keys(S)) if ((checks[k] || (v => typeof v === "boolean"))(data[k])) S[k] = data[k];
+})();
 const saveSettings = () => store.set("settings", S);
 const tabs = [];
 let cur = null, untitledCounter = 0, LH = 22, chW = 8;
@@ -784,6 +934,7 @@ function flash(msg, ms = 4000) {
 /* ======================================================================
  * 标签与编辑器
  * ==================================================================== */
+const randomId = () => Math.random().toString(36).slice(2);
 function newTab(opts = {}) {
   const ta = document.createElement("textarea");
   ta.className = "ed"; ta.spellcheck = false; ta.wrap = "off";
@@ -792,9 +943,12 @@ function newTab(opts = {}) {
   ta.value = opts.text || "";
   area.insertBefore(ta, $("#welcome"));
   const t = {
-    id: Math.random().toString(36).slice(2), name: opts.name || null, untitled: "无标题 " + (++untitledCounter),
+    id: randomId(), draft: opts.draft || randomId(), name: opts.name || null, untitled: "无标题 " + (++untitledCounter),
     ta, encoding: opts.encoding || S.defaultEncoding, eol: opts.eol || S.defaultEol,
-    saved: opts.saved != null ? opts.saved : (opts.text || ""), bytes: opts.bytes || null, handle: opts.handle || null,
+    saved: opts.saved !== undefined ? opts.saved : (opts.text || ""),  // null 表示已不知道保存的内容
+    bytes: opts.bytes || null, handle: opts.handle || null,
+    force: !!opts.force,  // 编码或换行符改过，即使文字相同也算未保存
+    lossy: !!opts.lossy,  // 打开时有无法解码的字节，保存会改变这些字节
     ls: null, mod: false, el: null,
   };
   const el = document.createElement("div");
@@ -819,7 +973,7 @@ function newTab(opts = {}) {
 const tabName = t => t.name || t.untitled;
 const isPristine = t => !t.name && !t.ta.value && !t.mod;
 function refreshTab(t) {
-  t.mod = t.ta.value !== t.saved;
+  t.mod = t.force || t.ta.value !== t.saved;
   t.el.querySelector(".nm").textContent = tabName(t);
   t.el.title = tabName(t) + (t.mod ? "（未保存）" : "");
   t.el.classList.toggle("mod", t.mod);
@@ -837,7 +991,8 @@ function selectTab(t) {
   if (!D.open && !veil.classList.contains("show")) t.ta.focus({ preventScroll: true });
 }
 async function closeTab(t) {
-  if (t.mod && t.ta.value) {
+  refreshTab(t);  // 刚输入的内容要到下一帧才更新 t.mod
+  if (t.mod && (t.name || t.ta.value)) {
     selectTab(t);
     const a = await dialog({ title: "关闭标签", body: `是否保存对「${tabName(t)}」的修改？`, buttons: [
       { label: "保存", value: "save", primary: true }, { label: "不保存", value: "discard" }, { label: "取消", value: null }] });
@@ -845,6 +1000,7 @@ async function closeTab(t) {
     if (a === "save" && !(await saveTab(t))) return false;
   }
   const i = tabs.indexOf(t);
+  if (i < 0) return true;  // 等待保存期间已经关闭
   tabs.splice(i, 1); t.el.remove(); t.ta.remove();
   if (cur === t) cur = null;
   if (!tabs.length) newTab(); else if (!cur) selectTab(tabs[Math.min(i, tabs.length - 1)]);
@@ -875,6 +1031,7 @@ const lineOf = (t, off) => upperBound(lineStarts(t), off) - 1;
 let inputRaf = 0;
 function onInput(t) {
   t.ls = null;
+  if (!F.ownEdit && F.scope && F.scope.id === t.id) { F.scope = null; }
   if (!inputRaf) inputRaf = requestAnimationFrame(() => {
     inputRaf = 0;
     refreshTab(t); scheduleRender(); updateStatus();
@@ -930,7 +1087,8 @@ function renderEditor() {
     const w = Math.ceil(chW * Math.max(3, String(total).length) + 28);
     if (gutter.offsetWidth !== w) gutter.style.width = w + "px";
     let html = "";
-    for (let i = first; i <= last; i++) html += `<div class="n${i === curLn ? " cur" : ""}" style="top:${PT + i * LH - st}px">${i + 1}</div>`;
+    const sc = F.open && F.insel ? getScope() : null, sc1 = sc ? lineOf(t, sc.a) : -1, sc2 = sc ? lineOf(t, sc.b) : -2;
+    for (let i = first; i <= last; i++) html += `<div class="n${i === curLn ? " cur" : ""}${i >= sc1 && i <= sc2 ? " sc" : ""}" style="top:${PT + i * LH - st}px">${i + 1}</div>`;
     gutter.innerHTML = html;
   } else gutter.style.display = "none";
   // 当前行
@@ -1005,8 +1163,7 @@ async function readFile(f) {
   return bytes;
 }
 function decodeForEditor(bytes, enc) {
-  const key = enc || detectEncoding(bytes);
-  const r = decodeBytes(bytes, key);
+  const r = decodeBytes(bytes, enc || detectEncoding(bytes)), key = r.key;
   const e = detectEol(r.text);
   const text = r.text.replace(/\r\n?/g, "\n");
   return { text, key, eol: e.eol || S.defaultEol, mixed: e.mixed, errors: r.errors };
@@ -1017,15 +1174,16 @@ async function openFile(f, handle = null) {
     if (!ok) return;
   }
   const bytes = await readFile(f);
-  if (isBinary(bytes) && !looksUtf16(bytes)) {
+  if (isBinary(bytes) && !detectEncoding(bytes).startsWith("utf-16")) {
     const ok = await dialog({ title: "打开文件", body: `${f.name} 看起来是二进制文件。仍然以文本方式打开吗？`, buttons: [{ label: "打开", value: true, primary: true }, { label: "取消", value: false }] });
     if (!ok) return;
   }
   const d = decodeForEditor(bytes);
-  let t = tabs.find(x => x.name === f.name && !x.mod && x.ta.value === d.text);
+  let t = tabs.find(x => x.name === f.name && !x.mod && x.ta.value === d.text && x.encoding === d.key && x.eol === d.eol);
   if (!t) {
     t = (cur && isPristine(cur)) ? cur : newTab({ select: false });
     t.name = f.name; t.ta.value = d.text; t.saved = d.text; t.encoding = d.key; t.eol = d.eol;
+    t.force = false; t.lossy = d.errors;
     t.bytes = bytes.length < 30 * 1048576 ? bytes : null; t.handle = handle; t.ls = null;
     t.ta.scrollTop = 0; t.ta.scrollLeft = 0; t.ta.setSelectionRange(0, 0);
   }
@@ -1039,6 +1197,7 @@ async function openFile(f, handle = null) {
 async function reopenWith(key) {
   const t = cur;
   if (!t || !t.bytes) { flash("当前标签没有可重新解码的原始文件"); return; }
+  refreshTab(t);
   if (t.mod) {
     const ok = await dialog({ title: "重新打开", body: "重新打开会丢失未保存的修改。是否继续？", buttons: [{ label: "继续", value: true, primary: true }, { label: "取消", value: false }] });
     if (!ok) return;
@@ -1046,9 +1205,10 @@ async function reopenWith(key) {
   const d = decodeForEditor(t.bytes, key);
   replaceRange(t.ta, 0, t.ta.value.length, d.text);
   t.ta.setSelectionRange(0, 0); t.ta.scrollTop = 0;
-  t.saved = d.text; t.encoding = key; t.eol = d.eol; t.ls = null;
+  t.saved = d.text; t.encoding = d.key; t.eol = d.eol; t.ls = null; t.force = false; t.lossy = d.errors;
   refreshTab(t); updateStatus(); scheduleRender();
-  flash(d.errors ? `用 ${ENC[key].name} 解码时有无法识别的字节` : `已用 ${ENC[key].name} 重新打开`);
+  persistSoon();
+  flash(d.errors ? `用 ${ENC[d.key].name} 解码时有无法识别的字节` : `已用 ${ENC[d.key].name} 重新打开`);
 }
 
 let downloadsP = null;
@@ -1062,8 +1222,8 @@ function getDownloads() {
 }
 if (window.claude && typeof window.claude.use === "function") getDownloads();
 
-async function encodeTab(t) {
-  const text = t.ta.value.replace(/\n/g, t.eol);
+async function encodeTab(t, content) {
+  const text = content.replace(/\n/g, t.eol);
   for (;;) {
     try { return encodeText(text, t.encoding); }
     catch (e) {
@@ -1107,10 +1267,15 @@ async function saveBlob(filename, bytes) {
 }
 async function saveTab(t = cur, saveAs = false) {
   if (!t) return false;
-  const bytes = await encodeTab(t);
+  if (t.lossy) {
+    const ok = await dialog({ title: "保存", body: `「${tabName(t)}」中有无法按 ${ENC[t.encoding].name} 解码的字节，显示为 \uFFFD。\n保存后，这些字节将被替换，无法恢复。\n\n如果编码识别有误，请取消，再用「文件 → 用指定编码重新打开」。仍然保存吗？`, buttons: [{ label: "取消", value: false, primary: true }, { label: "仍然保存", value: true }] });
+    if (!ok) return false;
+  }
+  const content = t.ta.value;
+  const bytes = await encodeTab(t, content);
   if (!bytes) return false;
   if (t.handle && !saveAs) {
-    try { const w = await t.handle.createWritable(); await w.write(bytes); await w.close(); markSaved(t, t.name); return true; }
+    try { const w = await t.handle.createWritable(); await w.write(bytes); await w.close(); markSaved(t, t.name, content); return true; }
     catch (e) { /* 改用下载 */ }
   }
   let name = t.name;
@@ -1121,29 +1286,68 @@ async function saveTab(t = cur, saveAs = false) {
   }
   const saved = await saveBlob(name, bytes);
   if (!saved) return false;
-  markSaved(t, saved);
+  markSaved(t, saved, content);
   return true;
 }
-function markSaved(t, name) {
-  t.name = name; t.saved = t.ta.value; t.bytes = null;
+function markSaved(t, name, content) {
+  t.name = name; t.saved = content; t.bytes = null; t.force = t.lossy = false;
   refreshTab(t); persistSoon();
   flash(`已保存 ${name}（${ENC[t.encoding].name} / ${EOL_NAMES[t.eol]}）`);
 }
-async function saveAll() { for (const t of tabs) if (t.mod) { selectTab(t); if (!(await saveTab(t))) return; } }
+async function saveAll() { for (const t of tabs) { refreshTab(t); if (!t.mod) continue; selectTab(t); if (!(await saveTab(t))) return; } }
 
 /* ---- 会话保存（刷新页面后恢复标签） ---- */
 let persistTimer = null;
 function persistSoon() { clearTimeout(persistTimer); persistTimer = setTimeout(persist, 800); }
+const PERSIST_LIMIT = 4000000;  // localStorage 通常最多约 500 万字
+let draftsLost = false;
+// 各窗口共用一份草稿。记住本窗口上次读写时每个标签的内容 (草稿编号 -> 内容)，据此分辨哪些是其他窗口写入的
+let draftsSynced = new Map();
+const draftKey = d => JSON.stringify([d.name, d.text, !!d.force, !!d.lossy, d.encoding, d.eol]);
+const hasDraft = t => (t.force || t.ta.value !== t.saved) && !!(t.name || t.ta.value);
+function otherDrafts() {
+  const sess = store.get("session", null);
+  return (sess && Array.isArray(sess.tabs) ? sess.tabs : []).filter(d => d && typeof d.text === "string" && typeof d.id === "string"
+    && (d.force || d.unknown || typeof d.saved === "string") && draftsSynced.get(d.id) !== draftKey(d));
+}
+// 返回是否所有未保存的修改都存下来了。放不下时，优先保留有未保存修改的标签
 function persist() {
-  const data = tabs.map(t => ({ name: t.name, text: t.ta.value, saved: t.saved === t.ta.value ? null : t.saved, encoding: t.encoding, eol: t.eol }));
-  const size = data.reduce((n, d) => n + d.text.length + (d.saved ? d.saved.length : 0), 0);
-  if (size > 1500000 || !store.set("session", { tabs: data, active: tabs.indexOf(cur) })) store.set("session", null);
+  let list = [...tabs];
+  const pack = (ts, withSaved) => ts.map(t => {
+    const text = t.ta.value, same = text === t.saved;
+    return { id: t.draft, name: t.name, text, saved: same || !withSaved ? null : t.saved, unknown: !same && !withSaved, force: t.force, lossy: t.lossy, encoding: t.encoding, eol: t.eol };
+  });
+  const others = otherDrafts(), stale = [];
+  for (const d of others) {
+    const t = list.find(x => x.draft === d.id);
+    if (!t) continue;
+    if (draftKey(pack([t], false)[0]) === draftsSynced.get(d.id)) { list = list.filter(x => x !== t); stale.push(t); }  // 只有对方改过：保留对方的
+    else t.draft = randomId();  // 两边都改过：两份都保留
+  }
+  const write = (ts, withSaved) => {
+    const own = pack(ts, withSaved), data = [...own, ...others];
+    const size = data.reduce((n, d) => n + d.text.length + (d.saved ? d.saved.length : 0), 0);
+    if (size > PERSIST_LIMIT || !store.set("session", { tabs: data, active: Math.max(0, ts.indexOf(cur)) })) return false;
+    draftsSynced = new Map([...own, ...pack(stale, false)].map(d => [d.id, draftKey(d)]));
+    return true;
+  };
+  let keep = list.filter(hasDraft), lost = false;
+  if (!write(list, true) && !write(keep, true)) {
+    keep.sort((a, b) => a.ta.value.length - b.ta.value.length);
+    while (!write(keep, false)) { if (!keep.length) break; keep.pop(); lost = true; }
+  }
+  if (lost && !draftsLost) flash("未保存的内容太大，浏览器无法自动保留，请及时保存到文件", 10000);
+  draftsLost = lost;
+  return !lost;
 }
 
 /* ======================================================================
  * 查找 / 替换 / 跳转
  * ==================================================================== */
-const F = { open: false, tabId: null, starts: [], ends: [], cur: -1, case: false, word: false, regex: false, insel: false, history: [], hpos: -1, timer: null };
+const F = { open: false, tabId: null, ls: null, query: null, zero: false, starts: [], ends: [], cur: -1, seq: 0,
+  scope: null,     // 用户自己选择的范围 { id, a, b }，供「仅在选区内替换」使用（查找会移动选区）
+  foundSel: null,  // 查找功能选中的范围
+  ownEdit: false, case: false, word: false, regex: false, insel: false, history: [], hpos: -1, timer: null };
 const fb = $("#findbar"), fIn = $("#fInput"), rIn = $("#rInput");
 function buildRegex(flags = "g") {
   const q = fIn.value;
@@ -1152,11 +1356,51 @@ function buildRegex(flags = "g") {
   if (F.word) p = `(?<![\\p{L}\\p{N}_])(?:${p})(?![\\p{L}\\p{N}_])`;
   return new RegExp(p, flags + "mu" + (F.case ? "" : "i"));
 }
+function rememberScope() {
+  const t = cur;
+  if (!t) return;
+  const a = t.ta.selectionStart, b = t.ta.selectionEnd, f = F.foundSel;
+  if (a !== b && !(f && f.id === t.id && f.a === a && f.b === b)) F.scope = { id: t.id, a, b };
+}
+const getScope = () => F.scope && cur && F.scope.id === cur.id ? F.scope : null;
+const setFoundSel = () => { F.foundSel = { id: cur.id, a: cur.ta.selectionStart, b: cur.ta.selectionEnd }; };
+// 查找功能自己修改文字：不清除选区范围
+function ownReplace(ta, a, b, s, select) { F.ownEdit = true; try { replaceRange(ta, a, b, s, select); } finally { F.ownEdit = false; } }
+
+/* 在 Worker 里先试跑正则：主线程上的匹配无法中断，(a+)+$ 之类的表达式会让整个页面卡死 */
+const REGEX_SECONDS = 3;
+let regexChecked = null;
+function regexSafe(text) {
+  if (!F.regex || !/[*+{]/.test(fIn.value)) return Promise.resolve(true);
+  let rx;
+  try { rx = buildRegex(); } catch (e) { return Promise.resolve(true); }
+  const c = regexChecked;
+  if (c && c.source === rx.source && c.flags === rx.flags && c.text === text) return c.result;
+  const result = new Promise(resolve => {
+    let w, url;
+    const done = ok => { clearTimeout(timer); if (w) w.terminate(); URL.revokeObjectURL(url); resolve(ok); };
+    const timer = setTimeout(() => done(false), REGEX_SECONDS * 1000);
+    try {
+      url = URL.createObjectURL(new Blob(["onmessage = e => { e.data.text.replace(new RegExp(e.data.source, e.data.flags), ''); postMessage(1); };"], { type: "text/javascript" }));
+      w = new Worker(url);
+      w.onmessage = () => done(true);
+      w.onerror = () => done(true);  // 环境不允许使用 Worker 时，照常在页面中执行
+      w.postMessage({ source: rx.source, flags: rx.flags, text });
+    } catch (e) { done(true); }
+  });
+  regexChecked = { source: rx.source, flags: rx.flags, text, result };
+  return result;
+}
+function regexTimeout() {
+  clearFound(); setCount("匹配超时", true);
+  flash("匹配耗时过长，已中止。请简化正则表达式，避免 (a+)+ 之类的嵌套重复", 8000);
+}
 function openFind(replace = false) {
   const t = cur;
   if (t) {
     const sel = t.ta.value.slice(t.ta.selectionStart, t.ta.selectionEnd);
-    if (sel && !sel.includes("\n") && sel.length < 200) fIn.value = F.regex ? sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : sel;
+    if (sel && !sel.includes("\n") && sel.length < 200) { fIn.value = F.regex ? sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : sel; setFoundSel(); }
+    else rememberScope();
   }
   F.open = true;
   fb.classList.add("show");
@@ -1172,15 +1416,19 @@ function setReplace(on) {
 }
 function closeFind() {
   F.open = false; fb.classList.remove("show");
+  F.scope = null;
   clearFound();
   if (cur) cur.ta.focus({ preventScroll: true });
 }
-function clearFound() { F.starts = []; F.ends = []; F.cur = -1; scheduleRender(); }
+function clearFound() { F.ls = null; F.starts = []; F.ends = []; F.cur = -1; scheduleRender(); }
 function findLiveSoon(ms = 150, move = true) { clearTimeout(F.timer); F.timer = setTimeout(() => findLive(move), ms); }
 function setCount(s, bad = false) { const c = $("#fCount"); c.textContent = s; c.classList.toggle("bad", bad); }
+const queryKey = () => JSON.stringify([fIn.value, F.case, F.word, F.regex]);
+// 结果是否仍与当前标签的内容和查找条件一致（内容变化时行首表 t.ls 会重建）
+const matchesFresh = () => cur && F.tabId === cur.id && F.ls === cur.ls && F.ls && F.query === queryKey();
 function computeMatches() {
   const t = cur;
-  F.starts = []; F.ends = []; F.cur = -1; F.tabId = t ? t.id : null;
+  F.starts = []; F.ends = []; F.cur = -1; F.zero = false; F.tabId = t ? t.id : null; F.ls = t ? lineStarts(t) : null; F.query = queryKey();
   if (!t || !fIn.value) return "empty";
   let rx;
   try { rx = buildRegex(); } catch (e) { return "bad"; }
@@ -1188,19 +1436,24 @@ function computeMatches() {
   let m, guard = 0;
   rx.lastIndex = 0;
   while ((m = rx.exec(v)) && guard++ < 200000) {
-    if (m[0].length === 0) { rx.lastIndex++; continue; }
+    if (m[0].length === 0) { F.zero = true; rx.lastIndex += v.codePointAt(rx.lastIndex) > 0xFFFF ? 2 : 1; continue; }  // 停在表情符号中间会原地重复匹配
     F.starts.push(m.index); F.ends.push(m.index + m[0].length);
   }
   return "ok";
 }
-function findLive(move = true) {
+async function findLive(move = true) {
   if (!F.open) return;
-  const t = cur;
-  if (t && t.ta.value.length > 8 * 1048576 && move) { setCount("按 Enter 查找"); return; }
+  const t = cur, seq = ++F.seq, key = queryKey();
+  if (t && t.ta.value.length > 8 * 1048576) { clearFound(); setCount("按 Enter 查找"); return; }
+  if (t && F.regex) {
+    const ok = await regexSafe(t.ta.value);
+    if (seq !== F.seq || !F.open || t !== cur || key !== queryKey()) return;  // 检查期间条件变了，新条件还没检查过
+    if (!ok) { regexTimeout(); return; }
+  }
   const r = computeMatches();
   if (r === "empty") { setCount(""); scheduleRender(); return; }
   if (r === "bad") { setCount("正则有误", true); scheduleRender(); return; }
-  if (!F.starts.length) { setCount("无结果", true); scheduleRender(); return; }
+  if (!F.starts.length) { setCount(F.zero ? "匹配空位置" : "无结果", !F.zero); scheduleRender(); return; }
   if (move) gotoMatch(Math.max(0, lowerBound(F.starts, F.origin || 0)) % F.starts.length);
   else {
     const sel = t.ta.selectionStart;
@@ -1212,9 +1465,11 @@ function findLive(move = true) {
 }
 function gotoMatch(k) {
   const t = cur, ta = t.ta;
+  rememberScope();
   F.cur = k;
   const s = F.starts[k], e = F.ends[k];
   ta.setSelectionRange(s, e);
+  setFoundSel();
   revealOffset(t, s, e);
   setCount(`${k + 1} / ${F.starts.length}`);
   scheduleRender(); updateStatus();
@@ -1227,15 +1482,21 @@ function revealOffset(t, s, e = s) {
   const x1 = PL + textWidth(ta.value.slice(lsv, s)), x2 = PL + textWidth(ta.value.slice(lsv, Math.min(e, lsv + 2000)));
   if (x1 < ta.scrollLeft + PL || x2 > ta.scrollLeft + w - 24) ta.scrollLeft = Math.max(0, x1 - w / 3);
 }
-function findNext(back = false) {
+async function findNext(back = false) {
   if (!F.open && !fIn.value) { openFind(); return; }
   const t = cur;
   if (!t) return;
-  if (!F.starts.length || F.tabId !== t.id) {
+  const key = queryKey(), value = t.ta.value;
+  if (!(await regexSafe(value))) { regexTimeout(); return; }
+  if (t !== cur || key !== queryKey() || t.ta.value !== value) return;
+  if (!matchesFresh()) {
     const r = computeMatches();
     if (r === "bad") { setCount("正则有误", true); flash("正则表达式有误"); return; }
   }
-  if (!F.starts.length) { flash(`未找到「${fIn.value}」`); setCount("无结果", true); return; }
+  if (!F.starts.length) {
+    flash(F.zero ? "该表达式只匹配位置，没有可以选中的文字；可以直接「全部替换」" : `未找到「${fIn.value}」`);
+    setCount(F.zero ? "匹配空位置" : "无结果", !F.zero); return;
+  }
   remember();
   const s = t.ta.selectionStart, e = t.ta.selectionEnd;
   let k;
@@ -1254,47 +1515,88 @@ function expandRepl(m, repl) {
     if (bs) return bs === "n" ? "\n" : bs === "t" ? "\t" : "\\";
     if (d === "$") return "$";
     if (d === "&") return m[0];
-    const n = +d; return n < m.length ? (m[n] ?? "") : all;
+    if (+d < m.length) return m[+d] ?? "";
+    if (d.length === 2 && +d[0] < m.length) return (m[+d[0]] ?? "") + d[1];  // 只有 1 组时，$10 表示 $1 后面跟 0
+    return all;
   });
 }
-function replaceOne() {
+// 替换前的准备：返回可用的范围；「选区」已打开但没有选择时返回 null
+function replaceScope() {
+  if (!F.insel) return { a: 0, b: cur.ta.value.length };
+  rememberScope();
+  const s = getScope();
+  if (!s) flash("「选区」已打开，请先选中要替换的范围");
+  return s;
+}
+async function replaceOne() {
   const t = cur;
   if (!t || !fIn.value) return;
-  if (F.tabId !== t.id || !F.starts.length) computeMatches();
+  const key = queryKey(), value = t.ta.value;
+  if (!(await regexSafe(value))) { regexTimeout(); return; }
+  if (t !== cur || key !== queryKey() || t.ta.value !== value) return;
+  const scope = replaceScope();
+  if (!scope) return;
+  if (!matchesFresh() && computeMatches() === "bad") { setCount("正则有误", true); return; }
+  const next = done => {  // 选中下一处；超出选区时说明
+    const from = t.ta.selectionEnd, out = F.insel && (from < scope.a || from > scope.b) ? scope.a : from;
+    if (!F.starts.length) { setCount(F.zero ? "匹配空位置" : "无结果", !F.zero); scheduleRender(); }
+    else {
+      const k = lowerBound(F.starts, out) % F.starts.length;
+      gotoMatch(k);
+      if (F.insel && (F.starts[k] < scope.a || F.ends[k] > scope.b)) { flash(done ? "已替换 1 处，选区内没有更多匹配" : "选区内没有更多匹配"); return; }
+    }
+    if (done) flash("已替换 1 处");
+  };
   const s = t.ta.selectionStart, e = t.ta.selectionEnd;
-  const k = F.starts.findIndex((x, i) => x === s && F.ends[i] === e);
-  if (k < 0) { findNext(); return; }
-  let rx; try { rx = buildRegex("y"); } catch (err) { return; }
+  const k = lowerBound(F.starts, s);
+  const inside = !F.insel || (s >= scope.a && e <= scope.b);
+  if (s === e || F.starts[k] !== s || F.ends[k] !== e || !inside) { next(false); return; }
+  const rx = buildRegex("y");
   rx.lastIndex = s;
   const m = rx.exec(t.ta.value);
-  if (!m) { findNext(); return; }
+  if (!m) { next(false); return; }
   const rep = expandRepl(m, rIn.value);
-  replaceRange(t.ta, s, e, rep);
+  ownReplace(t.ta, s, e, rep);
+  if (F.insel) F.scope = { id: t.id, a: scope.a, b: scope.b + rep.length - (e - s) };
   t.ta.setSelectionRange(s + rep.length, s + rep.length);
   computeMatches();
   F.origin = s + rep.length;
   rIn.focus();
-  if (F.starts.length) { let nk = lowerBound(F.starts, s + rep.length); gotoMatch(nk % F.starts.length); }
-  else { setCount("无结果", true); scheduleRender(); }
-  flash("已替换 1 处");
+  next(true);
 }
-function replaceAll() {
+// 替换 value 中 a 到 b 之间的匹配。匹配时能看到范围之外的文字，因此全字匹配、^、(?<=a) 等在范围边缘的结果与查找时相同
+function replaceMatches(rx, value, a, b, fn) {
+  const part = a > 0 || b < value.length, parts = [];
+  let pos = a, n = 0, m;
+  rx.lastIndex = a;
+  while ((m = rx.exec(value))) {
+    if (m.index < b && m.index + m[0].length > b) {  // 超出范围的匹配，截到范围末尾再试一次
+      const y = new RegExp(rx.source, rx.flags.replace("g", "y"));
+      y.lastIndex = m.index;
+      if (!(m = y.exec(value.slice(0, b)))) break;
+    }
+    const end = m.index + m[0].length;
+    if (end > b || (part && m.index === b && b > a && value[b - 1] === "\n")) break;  // 范围以换行结束时，不包括下一行的开头
+    parts.push(value.slice(pos, m.index), fn(m));
+    pos = end; n++;
+    rx.lastIndex = m[0].length ? end : end + (value.codePointAt(end) > 0xFFFF ? 2 : 1);
+  }
+  return { out: parts.join("") + value.slice(pos, b), n };
+}
+async function replaceAll() {
   const t = cur;
   if (!t || !fIn.value) return;
   let rx; try { rx = buildRegex(); } catch (e) { setCount("正则有误", true); return; }
-  const ta = t.ta;
-  let a = 0, b = ta.value.length;
-  if (F.insel && ta.selectionEnd > ta.selectionStart) { a = ta.selectionStart; b = ta.selectionEnd; }
-  const src = ta.value.slice(a, b);
-  let n = 0;
-  const out = src.replace(rx, (...args) => {
-    const hasGroups = typeof args[args.length - 1] === "object";
-    const m = args.slice(0, hasGroups ? -3 : -2);
-    if (!m[0]) return m[0];
-    n++;
-    return expandRepl(m, rIn.value);
-  });
-  if (n) replaceRange(ta, a, b, out, F.insel && a !== 0);
+  const scope = replaceScope();
+  if (!scope) return;
+  const ta = t.ta, value = ta.value, key = queryKey(), { a, b } = scope;
+  if (!(await regexSafe(value))) { regexTimeout(); return; }
+  if (t !== cur || key !== queryKey() || ta.value !== value) return;
+  const { out, n } = replaceMatches(rx, value, a, b, m => expandRepl(m, rIn.value));
+  if (n) {
+    ownReplace(ta, a, b, out, F.insel);
+    if (F.insel) { F.scope = { id: t.id, a, b: a + out.length }; setFoundSel(); }
+  }
   rIn.focus();
   computeMatches(); scheduleRender();
   setCount(n ? `已替换 ${n} 处` : "无结果", !n);
@@ -1303,7 +1605,7 @@ function replaceAll() {
 function bindToggle(id, key) {
   const b = $(id);
   b.classList.toggle("on", F[key]);
-  b.addEventListener("click", () => { F[key] = !F[key]; b.classList.toggle("on", F[key]); if (key !== "insel") { F.origin = cur ? cur.ta.selectionStart : 0; findLive(true); } });
+  b.addEventListener("click", () => { F[key] = !F[key]; b.classList.toggle("on", F[key]); if (key === "insel") { rememberScope(); scheduleRender(); } else { F.origin = cur ? cur.ta.selectionStart : 0; findLive(true); } });
 }
 function initFind() {
   $("#fExpand").innerHTML = icon("right");
@@ -1356,7 +1658,7 @@ function gotoLine(t, n) {
 /* ======================================================================
  * 文件对比视图
  * ==================================================================== */
-const D = { open: false, sides: [null, null], files: [], rows: null, blocks: [], cur: -1, ws: false, ic: false, ops: [], lines: [[], []], spanCache: new Map(), gw: 50 };
+const D = { open: false, sides: [null, null], files: [], rows: null, blocks: [], notes: [], cur: -1, ws: false, ic: false, ops: [], lines: [[], []], spanCache: new Map(), gw: 50 };
 const panes = [$("#dpane0"), $("#dpane1")];
 const srcTab = t => t ? { kind: "tab", id: t.id } : null;
 function srcResolve(src) {
@@ -1437,7 +1739,8 @@ function openDiffDialog() {
 function diffWithSaved() {
   const t = cur;
   if (!t) return;
-  openDiff({ kind: "text", name: tabName(t) + "（保存的版本）", text: t.saved, encoding: t.encoding, eol: t.eol }, srcTab(t));
+  if (t.saved === null) { flash("刷新页面后已无法得知上次保存的内容，请从文件中打开后对比"); return; }
+  openDiff({ kind: "text", file: tabName(t), name: tabName(t) + "（保存的版本）", text: t.saved, encoding: t.encoding, eol: t.eol }, srcTab(t));
 }
 function closeDiff() { D.open = false; $("#diff").classList.remove("show"); if (cur) { cur.ta.focus({ preventScroll: true }); scheduleRender(); } }
 async function loadDiffSide(i, f) {
@@ -1461,6 +1764,7 @@ function compare() {
   $("#dempty").textContent = "";
   const a = splitLines(L.text), b = splitLines(R.text);
   D.lines = [a, b];
+  D.notes = formatNotes(L, R);
   const norm = s => { if (D.ws) s = s.replace(/[\s\u3000]+/g, ""); if (D.ic) s = s.toLowerCase(); return s; };
   const ids = new Map();
   const key = s => { const k = norm(s); let v = ids.get(k); if (v === undefined) { v = ids.size; ids.set(k, v); } return v; };
@@ -1489,7 +1793,7 @@ function compare() {
   D.rows = { L: rl, R: rr, K: rk, B, n };
   D.blocks = blocks;
   D.cur = blocks.length ? 0 : -1;
-  const vis = s => { let w = 0; for (let i = 0; i < s.length && i < 5000; i++) { const c = s.charCodeAt(i); w += c === 9 ? S.tabWidth : (c >= 0x1100 && (c <= 0x115F || (c >= 0x2E80 && c <= 0xA4CF) || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFF60) || (c >= 0xFFE0 && c <= 0xFFE6))) ? 2 : 1; } return w; };
+  const vis = s => { let w = 0; for (let i = 0; i < s.length && i < 5000; i++) { const c = s.charCodeAt(i); w += c === 9 ? S.tabWidth : isWide(c) ? 2 : 1; } return w; };
   let maxc = 0;
   for (const s of a) { if (s.length * 2 > maxc) maxc = Math.max(maxc, vis(s)); }
   for (const s of b) { if (s.length * 2 > maxc) maxc = Math.max(maxc, vis(s)); }
@@ -1499,14 +1803,23 @@ function compare() {
   renderDiff();
   if (D.cur >= 0) gotoBlock(0);
 }
+// 逐行对比看不出来的差异：文件末尾的换行、换行符、编码
+function formatNotes(L, R) {
+  const notes = [], end = s => s.text.endsWith("\n");
+  if (L.text && R.text && end(L) !== end(R)) notes.push(`仅${end(L) ? "左" : "右"}侧以换行结尾`);
+  if (L.text.includes("\n") && R.text.includes("\n") && L.eol !== R.eol) notes.push(`换行符不同 (${EOL_NAMES[L.eol]} / ${EOL_NAMES[R.eol]})`);
+  if (L.encoding !== R.encoding) notes.push(`编码不同 (${ENC[L.encoding]?.name} / ${ENC[R.encoding]?.name})`);
+  return notes;
+}
 function updateSummary() {
   const s = $("#dsum");
   if (!D.rows) { s.textContent = ""; return; }
-  if (!D.blocks.length) { s.textContent = "两侧内容相同" + (D.ws || D.ic ? "（已忽略" + [D.ws && "空白", D.ic && "大小写"].filter(Boolean).join("、") + "）" : ""); return; }
+  const notes = D.notes.length ? D.notes.join("，") : "";
+  if (!D.blocks.length) { s.textContent = (notes ? "各行内容相同" : "两侧内容相同") + (D.ws || D.ic ? "（已忽略" + [D.ws && "空白", D.ic && "大小写"].filter(Boolean).join("、") + "）" : "") + (notes ? "，但" + notes : ""); return; }
   const c = [0, 0, 0, 0];
   for (const b of D.blocks) c[b[2]]++;
   const kind = ["", "修改", "仅左侧", "仅右侧"];
-  s.textContent = `共 ${D.blocks.length} 处差异（修改 ${c[1]}，仅左侧 ${c[2]}，仅右侧 ${c[3]}）` + (D.cur >= 0 ? ` · 第 ${D.cur + 1} 处（${kind[D.blocks[D.cur][2]]}）` : "");
+  s.textContent = `共 ${D.blocks.length} 处差异（修改 ${c[1]}，仅左侧 ${c[2]}，仅右侧 ${c[3]}）` + (D.cur >= 0 ? ` · 第 ${D.cur + 1} 处（${kind[D.blocks[D.cur][2]]}）` : "") + (notes ? " · " + notes : "");
 }
 let diffRaf = 0;
 function scheduleDiffRender() { if (!diffRaf) diffRaf = requestAnimationFrame(renderDiff); }
@@ -1576,29 +1889,11 @@ function stepBlock(step) {
 function exportDiff() {
   const L = srcResolve(D.sides[0]), R = srcResolve(D.sides[1]);
   if (!L || !R || !D.rows) { flash("请先选择两侧的内容"); return; }
-  if (!D.blocks.length) { flash("两侧内容相同，没有可导出的差异"); return; }
-  const a = D.lines[0], b = D.lines[1], n = 3;
-  const codes2 = D.ops.map(o => o.slice());
-  if (codes2[0][0] === "equal") { const c = codes2[0]; c[1] = Math.max(c[1], c[2] - n); c[3] = Math.max(c[3], c[4] - n); }
-  const lc = codes2[codes2.length - 1];
-  if (lc[0] === "equal") { lc[2] = Math.min(lc[2], lc[1] + n); lc[4] = Math.min(lc[4], lc[3] + n); }
-  const groups = []; let g = [];
-  for (let [tag, i1, i2, j1, j2] of codes2) {
-    if (tag === "equal" && i2 - i1 > 2 * n) { g.push([tag, i1, Math.min(i2, i1 + n), j1, Math.min(j2, j1 + n)]); groups.push(g); g = []; i1 = Math.max(i1, i2 - n); j1 = Math.max(j1, j2 - n); }
-    g.push([tag, i1, i2, j1, j2]);
-  }
-  if (g.length && !(g.length === 1 && g[0][0] === "equal")) groups.push(g);
-  const rng = (s, e) => { let st = s + 1; const len = e - s; if (len === 1) return `${st}`; if (!len) st--; return `${st},${len}`; };
-  let out = `--- ${L.name}\n+++ ${R.name}\n`;
-  for (const gr of groups) {
-    const f = gr[0], l = gr[gr.length - 1];
-    out += `@@ -${rng(f[1], l[2])} +${rng(f[3], l[4])} @@\n`;
-    for (const [tag, i1, i2, j1, j2] of gr) {
-      if (tag === "equal") { for (let i = i1; i < i2; i++) out += " " + a[i] + "\n"; continue; }
-      if (tag === "replace" || tag === "delete") for (let i = i1; i < i2; i++) out += "-" + a[i] + "\n";
-      if (tag === "replace" || tag === "insert") for (let j = j1; j < j2; j++) out += "+" + b[j] + "\n";
-    }
-  }
+  // 补丁中的两行必须指向同一个文件：都用左侧的文件名，实际来源写在 Tab 之后（补丁工具会忽略）
+  // 补丁的内容必须与左侧文件的字节一致，因此沿用它的换行符和 BOM
+  const eol = (L.text.includes("\n") ? L : R).eol === "\r\n" ? "\r\n" : "\n", bom = L.encoding === "utf-8-bom" ? "\uFEFF" : "";
+  const file = L.file || L.name, out = unifiedDiff(bom + L.text, bom + R.text, `a/${file}\t${L.name}`, `b/${file}\t${R.name}`, 3, eol);
+  if (!out) { flash("两侧的文字内容相同，没有可导出的差异"); return; }
   const base = s => s.replace(/\.[^.]*$/, "").replace(/[\\/:*?"<>|（）()]/g, "_");
   saveBlob(`${base(L.name)}_vs_${base(R.name)}.diff.txt`, new TextEncoder().encode(out)).then(r => { if (r) flash("已导出 " + r); });
 }
@@ -1609,22 +1904,45 @@ function exportDiff() {
 function transform(fn) {
   const t = cur, ta = t.ta, s = ta.selectionStart, e = ta.selectionEnd;
   if (s === e) { flash("请先选中要转换的文字"); return; }
-  const old = ta.value.slice(s, e), nw = fn(old);
+  const old = ta.value.slice(s, e), nw = fn(old, ta.value.slice(ta.value.lastIndexOf("\n", s - 1) + 1, s));
   if (nw !== old) replaceRange(ta, s, e, nw, true);
 }
 const toHankaku = s => s.replace(/[\uFF01-\uFF5E]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\u3000/g, " ");
 const toZenkaku = s => s.replace(/[\x21-\x7E]/g, c => String.fromCharCode(c.charCodeAt(0) + 0xFEE0)).replace(/ /g, "\u3000");
+// prefix 是选中文字之前、同一行的文字；全角字符按 2 列计算
+const isWide = c => c >= 0x1100 && (c <= 0x115F || (c >= 0x2E80 && c <= 0xA4CF) || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFF60) || (c >= 0xFFE0 && c <= 0xFFE6) || (c >= 0x1F300 && c <= 0x1F64F) || (c >= 0x1F900 && c <= 0x1F9FF) || (c >= 0x20000 && c <= 0x3FFFD));
+function expandTabs(s, width, prefix = "") {
+  const advance = (col, ch) => ch === "\t" ? col + width - col % width : col + (isWide(ch.codePointAt(0)) ? 2 : 1);
+  let col = 0, out = "";
+  for (const ch of prefix) col = advance(col, ch);
+  for (const ch of s) {
+    if (ch === "\n") { col = 0; out += ch; continue; }
+    const next = advance(col, ch);
+    out += ch === "\t" ? " ".repeat(next - col) : ch;
+    col = next;
+  }
+  return out;
+}
+function trimLines(s) {
+  let n = 0;
+  const text = s.split("\n").map(l => {
+    let e = l.length;
+    while (e > 0 && " \t\u3000".includes(l[e - 1])) e--;
+    if (e < l.length) n++;
+    return l.slice(0, e);
+  }).join("\n");
+  return { text, n };
+}
 function trimTrailing() {
   const t = cur, v = t.ta.value;
-  let n = 0;
-  const nv = v.replace(/[ \t\u3000]+$/gm, () => { n++; return ""; });
+  const { text: nv, n } = trimLines(v);
   if (n) replaceRange(t.ta, 0, v.length, nv);
   flash(`已删除 ${n} 行的行尾空白`);
 }
 function editCmd(cmd) { if (!cur) return; cur.ta.focus({ preventScroll: true }); try { document.execCommand(cmd); } catch (e) { /* ignore */ } }
 function zoom(step) { S.fontSize = step === 0 ? 14 : Math.max(8, Math.min(40, S.fontSize + step)); saveSettings(); applyFont(); }
-function setEncoding(k) { if (cur && cur.encoding !== k) { cur.encoding = k; cur.saved = cur.saved === cur.ta.value ? cur.saved + "\u0000" : cur.saved; refreshTab(cur); updateStatus(); flash(`保存时将使用 ${ENC[k].name} 编码`); } }
-function setEol(v) { if (cur && cur.eol !== v) { cur.eol = v; cur.saved = cur.saved === cur.ta.value ? cur.saved + "\u0000" : cur.saved; refreshTab(cur); updateStatus(); flash(`保存时换行符将统一为 ${EOL_NAMES[v]}`); } }
+function setEncoding(k) { if (cur && cur.encoding !== k) { cur.encoding = k; cur.force = true; refreshTab(cur); updateStatus(); persistSoon(); flash(`保存时将使用 ${ENC[k].name} 编码`); } }
+function setEol(v) { if (cur && cur.eol !== v) { cur.eol = v; cur.force = true; refreshTab(cur); updateStatus(); persistSoon(); flash(`保存时换行符将统一为 ${EOL_NAMES[v]}`); } }
 const encItems = (fn, checkedKey) => ENC_ORDER.map(k => ({ label: ENC[k].name, checked: k === checkedKey, action: () => fn(k) }));
 const eolItems = () => [["\r\n", "CRLF (Windows)"], ["\n", "LF (Unix / macOS)"], ["\r", "CR (旧 Mac)"]].map(([v, l]) => ({ label: l, checked: cur && cur.eol === v, action: () => setEol(v) }));
 const MENUS = {
@@ -1655,7 +1973,7 @@ const MENUS = {
     { label: "转为小写", action: () => transform(s => s.toLowerCase()) },
     { label: "全角英数 → 半角", action: () => transform(toHankaku) },
     { label: "半角英数 → 全角", action: () => transform(toZenkaku) },
-    { label: "制表符 → 空格", action: () => transform(s => s.split("\n").map(l => { let o = "", c = 0; for (const ch of l) { if (ch === "\t") { const k = S.tabWidth - (c % S.tabWidth); o += " ".repeat(k); c += k; } else { o += ch; c++; } } return o; }).join("\n")) },
+    { label: "制表符 → 空格", action: () => transform((s, prefix) => expandTabs(s, S.tabWidth, prefix)) },
     "-",
     { label: "删除行尾空白", action: trimTrailing },
   ],
@@ -1794,7 +2112,13 @@ window.addEventListener("drop", async e => {
   if (files.length === 2 && e.shiftKey) { D.sides = [null, null]; openDiff(); await loadDiffSide(0, files[0]); await loadDiffSide(1, files[1]); return; }
   for (const f of files) await openFile(f);
 });
-window.addEventListener("beforeunload", () => persist());
+// 其他窗口写入时可能还没读到本窗口刚存的草稿，把它盖掉了：重新存一次
+window.addEventListener("storage", e => {
+  if (e.key !== "hana:session") return;
+  const sess = store.get("session", null), ids = new Set((sess && Array.isArray(sess.tabs) ? sess.tabs : []).map(d => d && d.id));
+  if (tabs.some(t => hasDraft(t) && !ids.has(t.draft))) persistSoon();
+});
+window.addEventListener("beforeunload", e => { if (!persist()) { e.preventDefault(); e.returnValue = ""; } });
 
 /* ======================================================================
  * 启动
@@ -1809,12 +2133,13 @@ applyFont();
   const sess = store.get("session", null);
   if (sess && Array.isArray(sess.tabs) && sess.tabs.length) {
     for (const d of sess.tabs) {
-      if (typeof d.text !== "string") continue;
-      newTab({ name: d.name, text: d.text, saved: d.saved == null ? d.text : d.saved, encoding: ENC[d.encoding] ? d.encoding : undefined, eol: EOL_NAMES[d.eol] ? d.eol : undefined, select: false });
+      if (!d || typeof d.text !== "string") continue;
+      const t = newTab({ draft: typeof d.id === "string" && !draftsSynced.has(d.id) ? d.id : null, name: typeof d.name === "string" ? d.name : null, text: d.text, saved: typeof d.saved === "string" ? d.saved : d.unknown ? null : d.text, force: d.force, lossy: d.lossy, encoding: isEnc(d.encoding) ? d.encoding : undefined, eol: isEol(d.eol) ? d.eol : undefined, select: false });
+      draftsSynced.set(t.draft, draftKey(d));
     }
   }
   if (!tabs.length) newTab({ select: false });
-  selectTab(tabs[Math.max(0, Math.min(tabs.length - 1, (sess && sess.active) || 0))]);
+  selectTab(tabs[Math.max(0, Math.min(tabs.length - 1, Math.floor(+(sess && sess.active)) || 0))]);
 })();
 new ResizeObserver(scheduleRender).observe(area);
 </script>

@@ -60,6 +60,12 @@ class Theme:
     def on_change(self, fn):
         self._hooks.append(fn)
 
+    def prune(self):
+        """忘掉已经关闭的控件（标签、对比窗口），否则它们的内容会一直占用内存。"""
+        self._painted = [(w, m) for w, m in self._painted if w.winfo_exists()]
+        self._hooks = [fn for fn in self._hooks
+                       if not isinstance(getattr(fn, "__self__", None), tk.Misc) or fn.__self__.winfo_exists()]
+
     def _apply_one(self, widget, mapping):
         try:
             widget.configure(**{opt: self.p[key] for opt, key in mapping.items()})
